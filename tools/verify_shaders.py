@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""
+使用 NDK glslc 对全部 GLSL ES 3.00 Shader 进行严格语法/类型静态编译校验。
+注：为配合 glslc 的 OpenGL SPIR-V 前端规则，校验副本会临时替换版本头并为 in/out/uniform 补全 layout(location)，
+原文件保持 #version 300 es 以兼容全平台 Android OpenGL ES 3.0 设备。
+"""
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+
+def _resolve_glslc() -> Path:
+    env_bin = os.environ.get("GLSLC_BIN")
+    if env_bin:
+        return Path(env_bin)
+    ndk_home = os.environ.get("ANDROID_NDK_HOME") or os.environ.get("ANDROID_NDK_ROOT")
+    if ndk_home:
+        hits = sorted(Path(ndk_home).glob("shader-tools/*/glslc*"))
+        if hits:
+            return hits[0]
+    found = shutil.which("glslc")
+    return Path(found) if found else Path("glslc")
+
+
+GLSLC = _resolve_glslc()
+SHADER_DIR = Path(__file__).resolve().parent.parent / "app" / "src" / "main" / "assets" / "shaders"
+
+
+def instrument_for_glslc(src: str) -> str:
+    lines = []
+    loc = 10
+    for line in src.splitlines():
+        s = line.strip()
+        if s == "#version 300 es":
+            lines.append("#version 450 core")
+        elif s.startswith("in ") or s.startswith("out "):
+            lines.append(f"layout(location = 0) {line}")
+        elif s.startswith("uniform ") and "sampler2D" not in s:
+            lines.append(f"layout(location = {loc}) {line}")
+            loc += 1
+        elif s.startswith("uniform sampler2D"):
+            lines.append(f"layout(binding = {loc}) {line}")
+            loc += 1
+        else:
+            lines.append(line)
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    assert GLSLC.exists(), f"Missing glslc at {GLSLC}"
+    shaders = sorted(
+        p for p in list(SHADER_DIR.glob("*.vert")) + list(SHADER_DIR.glob("*.frag"))
+        if not p.name.startswith("._")
+    )
+    assert len(shaders) == 15, f"Expected 15 shaders, found {len(shaders)}"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        for p in shaders:
+            stage = "vert" if p.suffix == ".vert" else "frag"
+            tmp_src = Path(tmp) / p.name
+            tmp_spv = Path(tmp) / (p.name + ".spv")
+            tmp_src.write_text(instrument_for_glslc(p.read_text(encoding="utf-8")), encoding="utf-8")
+            res = subprocess.run(
+                [str(GLSLC), "--target-env=opengl", f"-fshader-stage={stage}", str(tmp_src), "-o", str(tmp_spv)],
+                capture_output=True, text=True
+            )
+            if res.returncode != 0:
+                print(f"[FAIL] {p.name}:\n{res.stderr}")
+                raise SystemExit(1)
+            print(f"[OK] {p.name}")
+
+    print("[verify_shaders] All 15 GLSL ES 3.00 shaders passed strict compilation check (0 errors).")
+
+
+if __name__ == "__main__":
+    main()

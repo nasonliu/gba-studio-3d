@@ -1,0 +1,3 @@
+-keep class com.gbastudio.app.engine.NativeEngine { *; }
+-keep class com.gbastudio.app.engine.** { *; }
+-dontwarn androidx.media3.**
