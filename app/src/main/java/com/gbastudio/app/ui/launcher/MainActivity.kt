@@ -83,6 +83,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -125,7 +126,6 @@ import com.gbastudio.app.data.FamitsuCatalog
 import com.gbastudio.app.data.FamitsuTier
 import com.gbastudio.app.data.LauncherViewMode
 import com.gbastudio.app.data.MuseumTaxonomy
-import com.gbastudio.app.data.PixelCoverGenerator
 import com.gbastudio.app.data.RomArtworkBundle
 import com.gbastudio.app.data.RomEditionKind
 import com.gbastudio.app.data.SeriesCatalog
@@ -149,7 +149,10 @@ import com.gbastudio.app.ui.components.YearEraBadge
 import com.gbastudio.app.ui.components.tierPalette
 import com.gbastudio.app.ui.emulator.EmulatorActivity
 import com.gbastudio.app.ui.showcase3d.Gba3DShowcase
-import com.gbastudio.app.ui.showcase3d.Voxel3DShowcase
+import com.gbastudio.app.ui.theme.LauncherThemeId
+import com.gbastudio.app.ui.theme.LocalLauncherPalette
+import com.gbastudio.app.ui.theme.LocalLauncherThemeId
+import com.gbastudio.app.ui.theme.paletteFor
 import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {
@@ -158,6 +161,7 @@ class MainActivity : ComponentActivity() {
     private val detailGroupKeyState = mutableStateOf<String?>(null)
     private val versionPickerGroupKeyState = mutableStateOf<String?>(null)
     private val settingsVisible = mutableStateOf(false)
+    private val settingsInitialSection = mutableIntStateOf(0)
     private val browserModeState = mutableStateOf<StorageBrowseMode?>(null)
     private val searchBarVisible = mutableStateOf(false)
     private val rightStickX = mutableFloatStateOf(0f)
@@ -188,6 +192,7 @@ class MainActivity : ComponentActivity() {
                 detailGroupKey = detailGroupKeyState.value,
                 versionPickerGroupKey = versionPickerGroupKeyState.value,
                 showSettings = settingsVisible.value,
+                settingsInitialSection = settingsInitialSection.intValue,
                 browserMode = browserModeState.value,
                 permissionRev = permissionRev.intValue,
                 showSearch = searchBarVisible.value,
@@ -197,7 +202,10 @@ class MainActivity : ComponentActivity() {
                 onCloseDetail = { detailGroupKeyState.value = null },
                 onOpenVersionPicker = { versionPickerGroupKeyState.value = it.groupKey },
                 onCloseVersionPicker = { versionPickerGroupKeyState.value = null },
-                onOpenSettings = { settingsVisible.value = true },
+                onOpenSettings = { sec ->
+                    settingsInitialSection.intValue = sec
+                    settingsVisible.value = true
+                },
                 onCloseSettings = { settingsVisible.value = false },
                 onOpenBrowser = { browserModeState.value = it },
                 onCloseBrowser = { browserModeState.value = null },
@@ -327,19 +335,27 @@ class MainActivity : ComponentActivity() {
                 KeyEvent.KEYCODE_BUTTON_R1 -> { vm.cycleTab(1); app.uiSfx.playFocus(); return true }
                 KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_MENU -> {
                     app.uiSfx.playConfirm()
+                    settingsInitialSection.intValue = 0
                     settingsVisible.value = true
                     return true
                 }
             }
 
+            val curTheme = vm.launcherTheme.value
             // 第一层（分类展馆封面墙）与第二层（聚合藏品台）明确分流
             if (vm.isInHallHub()) {
                 val hallCols = currentHallGridCols()
+                val vStep = when (curTheme) {
+                    LauncherThemeId.GBA_OS_LIST -> 1
+                    LauncherThemeId.POCKET_CAROUSEL -> 1
+                    else -> hallCols
+                }
+                val hStep = if (curTheme == LauncherThemeId.GBA_OS_LIST) 6 else 1
                 when (event.keyCode) {
-                    KeyEvent.KEYCODE_DPAD_LEFT -> { vm.moveHallSelection(-1); app.uiSfx.playFocus(); return true }
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> { vm.moveHallSelection(1); app.uiSfx.playFocus(); return true }
-                    KeyEvent.KEYCODE_DPAD_UP -> { vm.moveHallSelection(-hallCols); app.uiSfx.playFocus(); return true }
-                    KeyEvent.KEYCODE_DPAD_DOWN -> { vm.moveHallSelection(hallCols); app.uiSfx.playFocus(); return true }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> { vm.moveHallSelection(-hStep); app.uiSfx.playFocus(); return true }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> { vm.moveHallSelection(hStep); app.uiSfx.playFocus(); return true }
+                    KeyEvent.KEYCODE_DPAD_UP -> { vm.moveHallSelection(-vStep); app.uiSfx.playFocus(); return true }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> { vm.moveHallSelection(vStep); app.uiSfx.playFocus(); return true }
                     confirmKey, KeyEvent.KEYCODE_ENTER -> {
                         if (vm.enterSelectedHall()) app.uiSfx.playConfirm()
                         return true
@@ -355,13 +371,18 @@ class MainActivity : ComponentActivity() {
             } else {
                 val games = vm.displayedGames.value
                 val cur = games.getOrNull(vm.selectedIndex.value)
-                val cols = if (vm.viewMode.value == LauncherViewMode.TILT_GRID) currentGridCols() else 1
+                val isListLayout = (curTheme == LauncherThemeId.GBA_OS_LIST && vm.viewMode.value == LauncherViewMode.STAGE_3D)
+                val vStep = when {
+                    vm.viewMode.value == LauncherViewMode.TILT_GRID -> currentGridCols()
+                    else -> 1
+                }
+                val hStep = if (isListLayout) 6 else 1
 
                 when (event.keyCode) {
-                    KeyEvent.KEYCODE_DPAD_LEFT -> { vm.moveSelection(-1); app.uiSfx.playFocus(); return true }
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> { vm.moveSelection(1); app.uiSfx.playFocus(); return true }
-                    KeyEvent.KEYCODE_DPAD_UP -> { vm.moveSelection(-cols); app.uiSfx.playFocus(); return true }
-                    KeyEvent.KEYCODE_DPAD_DOWN -> { vm.moveSelection(cols); app.uiSfx.playFocus(); return true }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> { vm.moveSelection(-hStep); app.uiSfx.playFocus(); return true }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> { vm.moveSelection(hStep); app.uiSfx.playFocus(); return true }
+                    KeyEvent.KEYCODE_DPAD_UP -> { vm.moveSelection(-vStep); app.uiSfx.playFocus(); return true }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> { vm.moveSelection(vStep); app.uiSfx.playFocus(); return true }
                     KeyEvent.KEYCODE_BUTTON_L2 -> { vm.cycleViewMode(-1); app.uiSfx.playConfirm(); return true }
                     KeyEvent.KEYCODE_BUTTON_R2 -> { vm.cycleViewMode(1); app.uiSfx.playConfirm(); return true }
                     confirmKey, KeyEvent.KEYCODE_ENTER -> {
@@ -426,21 +447,29 @@ class MainActivity : ComponentActivity() {
                 return true
             }
 
+            val curTheme = vm.launcherTheme.value
             if (vm.isInHallHub()) {
                 val hallCols = currentHallGridCols()
+                val vStep = when (curTheme) {
+                    LauncherThemeId.GBA_OS_LIST, LauncherThemeId.POCKET_CAROUSEL -> 1
+                    else -> hallCols
+                }
+                val hStep = if (curTheme == LauncherThemeId.GBA_OS_LIST) 6 else 1
                 when {
-                    hatX < -0.5f || lx < -0.65f -> { vm.moveHallSelection(-1); lastDpadMoveMs = now; return true }
-                    hatX > 0.5f || lx > 0.65f -> { vm.moveHallSelection(1); lastDpadMoveMs = now; return true }
-                    hatY < -0.5f || ly < -0.65f -> { vm.moveHallSelection(-hallCols); lastDpadMoveMs = now; return true }
-                    hatY > 0.5f || ly > 0.65f -> { vm.moveHallSelection(hallCols); lastDpadMoveMs = now; return true }
+                    hatX < -0.5f || lx < -0.65f -> { vm.moveHallSelection(-hStep); lastDpadMoveMs = now; return true }
+                    hatX > 0.5f || lx > 0.65f -> { vm.moveHallSelection(hStep); lastDpadMoveMs = now; return true }
+                    hatY < -0.5f || ly < -0.65f -> { vm.moveHallSelection(-vStep); lastDpadMoveMs = now; return true }
+                    hatY > 0.5f || ly > 0.65f -> { vm.moveHallSelection(vStep); lastDpadMoveMs = now; return true }
                 }
             } else {
-                val cols = if (vm.viewMode.value == LauncherViewMode.TILT_GRID) currentGridCols() else 1
+                val isListLayout = (curTheme == LauncherThemeId.GBA_OS_LIST && vm.viewMode.value == LauncherViewMode.STAGE_3D)
+                val vStep = if (vm.viewMode.value == LauncherViewMode.TILT_GRID) currentGridCols() else 1
+                val hStep = if (isListLayout) 6 else 1
                 when {
-                    hatX < -0.5f || lx < -0.65f -> { vm.moveSelection(-1); lastDpadMoveMs = now; return true }
-                    hatX > 0.5f || lx > 0.65f -> { vm.moveSelection(1); lastDpadMoveMs = now; return true }
-                    hatY < -0.5f || ly < -0.65f -> { vm.moveSelection(-cols); lastDpadMoveMs = now; return true }
-                    hatY > 0.5f || ly > 0.65f -> { vm.moveSelection(cols); lastDpadMoveMs = now; return true }
+                    hatX < -0.5f || lx < -0.65f -> { vm.moveSelection(-hStep); lastDpadMoveMs = now; return true }
+                    hatX > 0.5f || lx > 0.65f -> { vm.moveSelection(hStep); lastDpadMoveMs = now; return true }
+                    hatY < -0.5f || ly < -0.65f -> { vm.moveSelection(-vStep); lastDpadMoveMs = now; return true }
+                    hatY > 0.5f || ly > 0.65f -> { vm.moveSelection(vStep); lastDpadMoveMs = now; return true }
                 }
             }
         }
@@ -448,7 +477,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun tabIcon(tab: LibraryFilterTab): ImageVector = when (tab) {
+internal fun tabIcon(tab: LibraryFilterTab): ImageVector = when (tab) {
     LibraryFilterTab.ALL -> Icons.Default.AccountBalance
     LibraryFilterTab.FAMITSU -> Icons.Default.EmojiEvents
     LibraryFilterTab.SERIES -> Icons.Default.CollectionsBookmark
@@ -460,7 +489,7 @@ private fun tabIcon(tab: LibraryFilterTab): ImageVector = when (tab) {
     LibraryFilterTab.HACKS -> Icons.Default.Build
 }
 
-private fun viewModeIcon(mode: LauncherViewMode): ImageVector = when (mode) {
+internal fun viewModeIcon(mode: LauncherViewMode): ImageVector = when (mode) {
     LauncherViewMode.STAGE_3D -> Icons.Default.ViewInAr
     LauncherViewMode.COVER_FLOW -> Icons.Default.ViewCarousel
     LauncherViewMode.TILT_GRID -> Icons.Default.GridView
@@ -468,7 +497,7 @@ private fun viewModeIcon(mode: LauncherViewMode): ImageVector = when (mode) {
 }
 
 @Composable
-private fun rememberAsyncGameCover(
+internal fun rememberAsyncGameCover(
     game: AggregatedGame,
     packRev: Int,
     vm: LauncherViewModel
@@ -487,33 +516,6 @@ private fun rememberAsyncGameCover(
 }
 
 @Composable
-private fun rememberAsyncHallPixelCover(hall: MuseumHallCard): Bitmap? {
-    val cached = remember(hall.id, hall.pixelSubtitle, hall.accentArgb) {
-        PixelCoverGenerator.peekHallPixelCover(
-            voxelKey = hall.voxelKey,
-            title = hall.title,
-            subtitle = hall.pixelSubtitle,
-            accentArgb = hall.accentArgb.toInt()
-        )
-    }
-    val asyncBmp by produceState<Bitmap?>(
-        initialValue = cached,
-        key1 = hall.id,
-        key2 = hall.pixelSubtitle
-    ) {
-        value = cached ?: withContext(Dispatchers.Default) {
-            PixelCoverGenerator.getHallPixelCover(
-                voxelKey = hall.voxelKey,
-                title = hall.title,
-                subtitle = hall.pixelSubtitle,
-                accentArgb = hall.accentArgb.toInt()
-            )
-        }
-    }
-    return asyncBmp
-}
-
-@Composable
 private fun LauncherScreen(
     vm: LauncherViewModel,
     profile: DeviceProfile,
@@ -521,6 +523,7 @@ private fun LauncherScreen(
     detailGroupKey: String?,
     versionPickerGroupKey: String?,
     showSettings: Boolean,
+    settingsInitialSection: Int,
     browserMode: StorageBrowseMode?,
     permissionRev: Int,
     showSearch: Boolean,
@@ -530,7 +533,7 @@ private fun LauncherScreen(
     onCloseDetail: () -> Unit,
     onOpenVersionPicker: (AggregatedGame) -> Unit,
     onCloseVersionPicker: () -> Unit,
-    onOpenSettings: () -> Unit,
+    onOpenSettings: (Int) -> Unit,
     onCloseSettings: () -> Unit,
     onOpenBrowser: (StorageBrowseMode) -> Unit,
     onCloseBrowser: () -> Unit,
@@ -547,6 +550,8 @@ private fun LauncherScreen(
     val mergeVersions by vm.mergeVersions.collectAsState()
     val query by vm.searchQuery.collectAsState()
     val mode by vm.viewMode.collectAsState()
+    val activeTheme by vm.launcherTheme.collectAsState()
+    val palette = remember(activeTheme) { paletteFor(activeTheme) }
     val selIdx by vm.selectedIndex.collectAsState()
     val scan by vm.scanState.collectAsState()
     val hasFolder by vm.hasRomFolder.collectAsState()
@@ -592,7 +597,7 @@ private fun LauncherScreen(
     ) {
         value = if (activeGame == null) null else vm.peekArtworkBundle(activeGame) ?: vm.loadArtworkBundleAsync(activeGame)
     }
-    val focusedHallCover = focusedHall?.let { rememberAsyncHallPixelCover(it) }
+    val focusedHallCover = focusedHall?.previewGames?.firstOrNull()?.let { rememberAsyncGameCover(it, packRev, vm) }
     val activeCover: Bitmap? = if (inHallHub) focusedHallCover else activeBundle?.frontCover
     val activeSnap = activeBundle?.snap
     val activeShell = remember(activeGame?.activeRom?.romId, activeGame?.artworkRom?.shellFrontHex, packRev) {
@@ -635,881 +640,675 @@ private fun LauncherScreen(
 
     val dialogOpen = (detailGame != null || versionPickerGame != null || showSettings || browserMode != null)
     val videoPlaybackActive = isActivityResumed && !dialogOpen
+    val useFullBleedK1Backdrop = (
+        activeTheme == LauncherThemeId.POCKET_STAGE &&
+            !inHallHub &&
+            mode == LauncherViewMode.STAGE_3D &&
+            activeGame != null &&
+            activeCover != null
+        )
 
-    Surface(modifier = Modifier.fillMaxSize(), color = MuseumTheme.ObsidianBg) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val isCompact = maxWidth <= 600.dp || profile.isCompact3To2
-            val tabRowState = rememberLazyListState()
-            LaunchedEffect(tab) {
-                tabRowState.animateScrollToItem(LibraryFilterTab.entries.indexOf(tab).coerceAtLeast(0))
-            }
+    CompositionLocalProvider(
+        LocalLauncherThemeId provides activeTheme,
+        LocalLauncherPalette provides palette
+    ) {
+        Surface(modifier = Modifier.fillMaxSize(), color = palette.bgCanvas) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val isCompact = maxWidth <= 600.dp || profile.isCompact3To2
 
-            // Ultra-lightweight 24x24 bilinear spotlight (eliminates 56dp blur GPU stall during transitions)
-            val backdrop = ambientBackdropBmp
-            if (backdrop != null) {
-                Image(
-                    bitmap = backdrop.asImageBitmap(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    filterQuality = FilterQuality.Medium,
-                    modifier = Modifier.fillMaxSize().alpha(0.28f)
-                )
-            }
-            Box(
-                modifier = Modifier.fillMaxSize().background(
-                    Brush.radialGradient(
-                        colors = listOf(Color(0x55121C36), Color(0xD6060911), Color(0xF805070D))
+                // Backdrop rendering tailored to active theme
+                val k1Game = activeGame
+                val k1Cover = activeCover
+                if (useFullBleedK1Backdrop && k1Game != null && k1Cover != null) {
+                    GameVideoOrSnapPreview(
+                        videoUri = k1Game.activeRom.videoUri,
+                        externalVideoGameId = k1Game.artworkRom.pmGameId,
+                        packRevision = packRev,
+                        snapBitmap = activeSnap,
+                        fallbackCover = k1Cover,
+                        audioEnabled = previewAudio,
+                        playbackActive = videoPlaybackActive,
+                        showBadge = false,
+                        showScrim = false,
+                        cornerRadius = 0.dp,
+                        modifier = Modifier.fillMaxSize()
                     )
-                )
-            )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Color(0xEB101426), Color(0xBD101426), Color(0x6B101426))
+                                )
+                            )
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color(0x55101426), Color.Transparent, Color(0xDC101426))
+                                )
+                            )
+                    )
+                } else if (!palette.isLight) {
+                    val backdrop = ambientBackdropBmp
+                    if (backdrop != null) {
+                        Image(
+                            bitmap = backdrop.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            filterQuality = FilterQuality.Medium,
+                            modifier = Modifier.fillMaxSize().alpha(0.20f)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(
+                            Brush.radialGradient(
+                                colors = listOf(palette.primary.copy(alpha = 0.14f), palette.bgCanvas.copy(alpha = 0.88f), palette.bgCanvas)
+                            )
+                        )
+                    )
+                }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = if (isCompact) 10.dp else 20.dp, vertical = if (isCompact) 7.dp else 12.dp),
-                verticalArrangement = Arrangement.spacedBy(if (isCompact) 5.dp else 7.dp)
-            ) {
-                // === SINGLE-ROW CONSOLE TOP HUD ===
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // Brand Emblem + KPA Indicator
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                @Composable
+                fun MainStageBody(bodyModifier: Modifier) {
+                    Column(
+                        modifier = bodyModifier
+                            .padding(
+                                horizontal = if (isCompact) 9.dp else 18.dp,
+                                vertical = if (isCompact) 6.dp else 10.dp
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(if (isCompact) 5.dp else 7.dp)
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(if (isCompact) 26.dp else 30.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Brush.linearGradient(listOf(MuseumTheme.AccentViolet, MuseumTheme.AccentCyan)))
-                        ) {
-                            Text("GBA", color = Color.White, fontWeight = FontWeight.Black, fontSize = 9.sp)
-                        }
-                        if (profile.isKonkrPocketAdvance) {
-                            Text(
-                                "4×",
-                                color = MuseumTheme.AccentCyan,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(Color(0x2838BDF8))
-                                    .border(0.8.dp, Color(0x6638BDF8), RoundedCornerShape(5.dp))
-                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                        if (activeTheme != LauncherThemeId.MINI_DECK) {
+                            ShoulderHallTopBar(
+                                tab = tab,
+                                mode = mode,
+                                inHallHub = inHallHub,
+                                itemCountLabel = if (inHallHub) "${hallIdx + 1} / ${hallCards.size.coerceAtLeast(1)}" else "${safeGameIdx + 1} / ${games.size.coerceAtLeast(1)}",
+                                profile = profile,
+                                isCompact = isCompact,
+                                onCycleTab = { d ->
+                                    app.uiSfx.playFocus()
+                                    vm.cycleTab(d)
+                                },
+                                onSelectTab = { t ->
+                                    app.uiSfx.playFocus()
+                                    vm.switchTab(t)
+                                },
+                                onCycleViewMode = {
+                                    app.uiSfx.playConfirm()
+                                    vm.cycleViewMode(1)
+                                },
+                                onSelectViewMode = { m ->
+                                    app.uiSfx.playConfirm()
+                                    vm.setViewMode(m)
+                                },
+                                onOpenThemes = {
+                                    app.uiSfx.playConfirm()
+                                    onOpenSettings(0)
+                                },
+                                onToggleSearch = {
+                                    app.uiSfx.playFocus()
+                                    onToggleSearch()
+                                },
+                                onOpenBrowser = {
+                                    app.uiSfx.playConfirm()
+                                    onOpenBrowser(StorageBrowseMode.PICK_ROM_FOLDER)
+                                },
+                                onOpenSettings = {
+                                    app.uiSfx.playConfirm()
+                                    onOpenSettings(1)
+                                }
+                            )
+                        } else if (inHallHub || mode != LauncherViewMode.STAGE_3D) {
+                            MiniDeckTelemetryBar(
+                                titleLabel = if (inHallHub) {
+                                    "${tab.shortLabel}展厅 · ${hallIdx + 1}/${hallCards.size.coerceAtLeast(1)}"
+                                } else {
+                                    "${enteredHall?.title ?: tab.shortLabel} · ${safeGameIdx + 1}/${games.size.coerceAtLeast(1)}"
+                                },
+                                profile = profile,
+                                mode = mode,
+                                onCycleViewMode = {
+                                    app.uiSfx.playConfirm()
+                                    vm.cycleViewMode(1)
+                                }
                             )
                         }
-                    }
 
-                    // Scrollable Icon-Led Hall Rail
-                    LazyRow(
-                        state = tabRowState,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        items(LibraryFilterTab.entries) { t ->
-                            val isSel = t == tab
-                            val tintCol = when {
-                                t == LibraryFilterTab.FAMITSU && isSel -> Color(0xFFFBBF24)
-                                isSel -> Color(0xFF38BDF8)
-                                else -> Color(0xFF94A3B8)
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(
-                                        if (isSel) Brush.horizontalGradient(
-                                            if (t == LibraryFilterTab.FAMITSU) {
-                                                listOf(Color(0xFFF59E0B), Color(0xFFD97706))
-                                            } else {
-                                                listOf(MuseumTheme.AccentViolet, Color(0xFF0284C7))
-                                            }
-                                        ) else Brush.horizontalGradient(listOf(Color(0x20FFFFFF), Color(0x14FFFFFF)))
-                                    )
-                                    .border(
-                                        0.8.dp,
-                                        if (isSel) Color.White.copy(alpha = 0.45f) else MuseumTheme.GlassBorder,
-                                        RoundedCornerShape(14.dp)
-                                    )
-                                    .clickable {
-                                        app.uiSfx.playFocus()
-                                        vm.switchTab(t)
-                                    }
-                                    .padding(horizontal = if (isCompact) 8.dp else 10.dp, vertical = if (isCompact) 4.dp else 5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = tabIcon(t),
-                                    contentDescription = null,
-                                    tint = if (isSel) Color.White else tintCol,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Text(
-                                    text = if (isCompact) t.shortLabel else t.label,
-                                    color = if (isSel) Color.White else Color(0xFFCBD5E1),
-                                    fontSize = if (isCompact) 10.sp else 11.sp,
-                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1
-                                )
-                            }
+                        val activeEnteredHall = enteredHall
+                        if (!inHallHub && activeEnteredHall != null && (activeTheme != LauncherThemeId.MINI_DECK || mode != LauncherViewMode.STAGE_3D)) {
+                            ThemedBreadcrumbBar(
+                                tab = tab,
+                                enteredHall = activeEnteredHall,
+                                gameCount = games.size,
+                                isCompact = isCompact,
+                                onExitHall = {
+                                    app.uiSfx.playBack()
+                                    vm.exitHall()
+                                }
+                            )
                         }
-                    }
 
-                    // View Switcher (in Layer 2) + 3 Clean Circular HUD Buttons
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if (!inHallHub) {
+                        AnimatedVisibility(visible = showSearch) {
+                            OutlinedTextField(
+                                value = query,
+                                onValueChange = { vm.searchQuery.value = it },
+                                placeholder = { Text("输入中文、全拼(bkm)、英文或游戏编号快速检索...", fontSize = 11.sp, color = palette.textMuted) },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = palette.textPrimary,
+                                    unfocusedTextColor = palette.textPrimary,
+                                    focusedBorderColor = palette.borderFocus,
+                                    unfocusedBorderColor = palette.borderSubtle
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        if (!hasFolder) {
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0x22FFFFFF))
-                                    .border(0.8.dp, MuseumTheme.GlassBorder, RoundedCornerShape(14.dp))
-                                    .padding(2.dp),
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(palette.cardRadiusDp.dp))
+                                    .background(palette.bgElevated)
+                                    .border(1.dp, palette.borderFocus.copy(alpha = 0.6f), RoundedCornerShape(palette.cardRadiusDp.dp))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                LauncherViewMode.entries.forEach { vmItem ->
-                                    val isActiveMode = vmItem == mode
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(if (isCompact) 22.dp else 26.dp)
-                                            .clip(CircleShape)
-                                            .background(if (isActiveMode) MuseumTheme.AccentCyan else Color.Transparent)
-                                            .clickable {
-                                                app.uiSfx.playConfirm()
-                                                vm.setViewMode(vmItem)
-                                            }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = palette.primary, modifier = Modifier.size(15.dp))
+                                    Text(
+                                        if (isCompact) "选取 TF 卡游戏目录，开启 3D 掌机展馆" else "开箱即用 · 支持直读 TF 卡与 Download 目录，自动聚合同名版本并配齐封面与金手指",
+                                        color = palette.textPrimary,
+                                        fontSize = if (isCompact) 10.sp else 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Button(
+                                        onClick = { onOpenBrowser(StorageBrowseMode.PICK_ROM_FOLDER) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = palette.ctaBg),
+                                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 3.dp),
+                                        modifier = Modifier.height(27.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = viewModeIcon(vmItem),
-                                            contentDescription = vmItem.label,
-                                            tint = if (isActiveMode) Color(0xFF04141D) else Color(0xFFCBD5E1),
-                                            modifier = Modifier.size(if (isCompact) 13.dp else 15.dp)
-                                        )
+                                        Text("选目录", color = palette.onCta, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { vm.autoDetectDownloadPacks() },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                                        modifier = Modifier.height(27.dp)
+                                    ) {
+                                        Text("搜媒体包", fontSize = 10.sp, color = palette.primary)
                                     }
                                 }
                             }
                         }
 
-                        HudCircleButton(Icons.Default.Search, "搜索", Color.White, isCompact) {
-                            app.uiSfx.playFocus()
-                            onToggleSearch()
-                        }
-                        HudCircleButton(Icons.Default.SdStorage, "TF 卡/目录", Color(0xFFFBBF24), isCompact) {
-                            app.uiSfx.playConfirm()
-                            onOpenBrowser(StorageBrowseMode.PICK_ROM_FOLDER)
-                        }
-                        HudCircleButton(Icons.Default.Settings, "设置", Color(0xFF7DD3FC), isCompact) {
-                            app.uiSfx.playConfirm()
-                            onOpenSettings()
-                        }
-                    }
-                }
-
-                // === LAYER 2 BREADCRUMB WHEN INSIDE AN ENTERED HALL ===
-                val activeEnteredHall = enteredHall
-                if (!inHallHub && activeEnteredHall != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MuseumTheme.ObsidianPanel)
-                            .border(0.8.dp, Color(activeEnteredHall.accentArgb).copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                "‹ 返回${tab.shortLabel}展厅 (B)",
-                                color = Color.White,
-                                fontSize = if (isCompact) 10.sp else 11.sp,
-                                fontWeight = FontWeight.Bold,
+                        if (scan.isScanning) {
+                            Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color(0x3338BDF8))
-                                    .border(0.8.dp, MuseumTheme.AccentCyan.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        app.uiSfx.playBack()
-                                        vm.exitHall()
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
-                            )
-                            Text(
-                                activeEnteredHall.title,
-                                color = Color(activeEnteredHall.accentArgb),
-                                fontSize = if (isCompact) 12.sp else 13.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (!isCompact) {
-                                Text(
-                                    activeEnteredHall.subtitle,
-                                    color = Color(0xFF94A3B8),
-                                    fontSize = 10.sp,
-                                    maxLines = 1
-                                )
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(palette.chipRadiusDp.dp))
+                                    .background(palette.bgElevated)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = palette.primary)
+                                Text("索引中 (${scan.count}) · ${scan.currentFile}", color = palette.textPrimary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                LinearProgressIndicator(modifier = Modifier.weight(1f), color = palette.primary)
                             }
                         }
-                        Text(
-                            "共 ${games.size} 款藏品",
-                            color = Color(0xFFCBD5E1),
-                            fontSize = if (isCompact) 10.sp else 11.sp
+
+                        // === MAIN EXHIBITION STAGE ===
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            if (inHallHub) {
+                                if (hallCards.isEmpty()) {
+                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Icon(tabIcon(tab), contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(34.dp))
+                                            Text("当前${tab.label}暂无匹配的展馆", color = palette.textSecondary, fontSize = 13.sp)
+                                        }
+                                    }
+                                } else {
+                                    ThemedHallHubView(
+                                        halls = hallCards,
+                                        selectedIndex = safeHallIdx,
+                                        focusedHall = focusedHall!!,
+                                        packRev = packRev,
+                                        isCompact = isCompact,
+                                        vm = vm,
+                                        onSelectHall = {
+                                            app.uiSfx.playFocus()
+                                            vm.setHallSelection(it)
+                                        },
+                                        onEnterHall = {
+                                            app.uiSfx.playConfirm()
+                                            vm.enterHall(it)
+                                        }
+                                    )
+                                }
+                            } else if (games.isEmpty()) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Icon(tabIcon(tab), contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(34.dp))
+                                        Text("当前展厅暂无匹配的藏品", color = palette.textSecondary, fontSize = 13.sp)
+                                    }
+                                }
+                            } else {
+                                when (mode) {
+                                    LauncherViewMode.STAGE_3D -> when (activeTheme) {
+                                        LauncherThemeId.POCKET_STAGE -> K1PocketStageView(
+                                            games = games,
+                                            selectedIndex = safeGameIdx,
+                                            activeGame = activeGame!!,
+                                            artworkBundle = activeBundle,
+                                            shellSpec = activeShell!!,
+                                            packRev = packRev,
+                                            previewAudio = previewAudio,
+                                            videoPlaybackActive = videoPlaybackActive,
+                                            onTogglePreviewAudio = {
+                                                previewAudio = !previewAudio
+                                                app.prefs.previewVideoAudioEnabled = previewAudio
+                                            },
+                                            stickVelX = stickVelX,
+                                            stickVelY = stickVelY,
+                                            show3DCanvas = !dialogOpen,
+                                            isCompact = isCompact,
+                                            hasAnalogSticks = profile.hasAnalogSticks,
+                                            vm = vm,
+                                            onSelect = {
+                                                app.uiSfx.playFocus()
+                                                vm.selectedIndex.value = it
+                                            },
+                                            onLaunch = { onLaunchGame(it, null) },
+                                            onOpenVersions = {
+                                                app.uiSfx.playConfirm()
+                                                onOpenVersionPicker(it)
+                                            },
+                                            onDetail = {
+                                                app.uiSfx.playConfirm()
+                                                onOpenDetail(it)
+                                            }
+                                        )
+                                        LauncherThemeId.KYOTO_GALLERY -> K2KyotoGalleryView(
+                                            games = games,
+                                            selectedIndex = safeGameIdx,
+                                            activeGame = activeGame!!,
+                                            artworkBundle = activeBundle,
+                                            shellSpec = activeShell!!,
+                                            packRev = packRev,
+                                            previewAudio = previewAudio,
+                                            videoPlaybackActive = videoPlaybackActive,
+                                            onTogglePreviewAudio = {
+                                                previewAudio = !previewAudio
+                                                app.prefs.previewVideoAudioEnabled = previewAudio
+                                            },
+                                            stickVelX = stickVelX,
+                                            stickVelY = stickVelY,
+                                            show3DCanvas = !dialogOpen,
+                                            isCompact = isCompact,
+                                            hasAnalogSticks = profile.hasAnalogSticks,
+                                            vm = vm,
+                                            onSelect = {
+                                                app.uiSfx.playFocus()
+                                                vm.selectedIndex.value = it
+                                            },
+                                            onLaunch = { onLaunchGame(it, null) },
+                                            onOpenVersions = {
+                                                app.uiSfx.playConfirm()
+                                                onOpenVersionPicker(it)
+                                            },
+                                            onDetail = {
+                                                app.uiSfx.playConfirm()
+                                                onOpenDetail(it)
+                                            }
+                                        )
+                                        LauncherThemeId.POCKET_CAROUSEL -> K3PocketCarouselView(
+                                            games = games,
+                                            selectedIndex = safeGameIdx,
+                                            activeGame = activeGame!!,
+                                            artworkBundle = activeBundle,
+                                            shellSpec = activeShell!!,
+                                            packRev = packRev,
+                                            previewAudio = previewAudio,
+                                            videoPlaybackActive = videoPlaybackActive,
+                                            onTogglePreviewAudio = {
+                                                previewAudio = !previewAudio
+                                                app.prefs.previewVideoAudioEnabled = previewAudio
+                                            },
+                                            stickVelX = stickVelX,
+                                            stickVelY = stickVelY,
+                                            show3DCanvas = !dialogOpen,
+                                            isCompact = isCompact,
+                                            hasAnalogSticks = profile.hasAnalogSticks,
+                                            vm = vm,
+                                            onSelect = {
+                                                app.uiSfx.playFocus()
+                                                vm.selectedIndex.value = it
+                                            },
+                                            onLaunch = { onLaunchGame(it, null) },
+                                            onOpenVersions = {
+                                                app.uiSfx.playConfirm()
+                                                onOpenVersionPicker(it)
+                                            },
+                                            onDetail = {
+                                                app.uiSfx.playConfirm()
+                                                onOpenDetail(it)
+                                            }
+                                        )
+                                        LauncherThemeId.MINI_DECK -> K4MiniDeckStageView(
+                                            games = games,
+                                            selectedIndex = safeGameIdx,
+                                            activeGame = activeGame!!,
+                                            artworkBundle = activeBundle,
+                                            shellSpec = activeShell!!,
+                                            packRev = packRev,
+                                            previewAudio = previewAudio,
+                                            videoPlaybackActive = videoPlaybackActive,
+                                            onTogglePreviewAudio = {
+                                                previewAudio = !previewAudio
+                                                app.prefs.previewVideoAudioEnabled = previewAudio
+                                            },
+                                            stickVelX = stickVelX,
+                                            stickVelY = stickVelY,
+                                            show3DCanvas = !dialogOpen,
+                                            isCompact = isCompact,
+                                            hasAnalogSticks = profile.hasAnalogSticks,
+                                            profile = profile,
+                                            tab = tab,
+                                            enteredHall = activeEnteredHall,
+                                            mode = mode,
+                                            onCycleViewMode = {
+                                                app.uiSfx.playConfirm()
+                                                vm.cycleViewMode(1)
+                                            },
+                                            vm = vm,
+                                            onSelect = {
+                                                app.uiSfx.playFocus()
+                                                vm.selectedIndex.value = it
+                                            },
+                                            onLaunch = { onLaunchGame(it, null) },
+                                            onOpenVersions = {
+                                                app.uiSfx.playConfirm()
+                                                onOpenVersionPicker(it)
+                                            },
+                                            onDetail = {
+                                                app.uiSfx.playConfirm()
+                                                onOpenDetail(it)
+                                            }
+                                        )
+                                        LauncherThemeId.GBA_OS_LIST -> K5GbaOsListStageView(
+                                            games = games,
+                                            selectedIndex = safeGameIdx,
+                                            activeGame = activeGame!!,
+                                            artworkBundle = activeBundle,
+                                            shellSpec = activeShell!!,
+                                            packRev = packRev,
+                                            previewAudio = previewAudio,
+                                            videoPlaybackActive = videoPlaybackActive,
+                                            onTogglePreviewAudio = {
+                                                previewAudio = !previewAudio
+                                                app.prefs.previewVideoAudioEnabled = previewAudio
+                                            },
+                                            stickVelX = stickVelX,
+                                            stickVelY = stickVelY,
+                                            show3DCanvas = !dialogOpen,
+                                            isCompact = isCompact,
+                                            hasAnalogSticks = profile.hasAnalogSticks,
+                                            vm = vm,
+                                            onSelect = {
+                                                app.uiSfx.playFocus()
+                                                vm.selectedIndex.value = it
+                                            },
+                                            onLaunch = { onLaunchGame(it, null) },
+                                            onOpenVersions = {
+                                                app.uiSfx.playConfirm()
+                                                onOpenVersionPicker(it)
+                                            },
+                                            onDetail = {
+                                                app.uiSfx.playConfirm()
+                                                onOpenDetail(it)
+                                            }
+                                        )
+                                    }
+                                    LauncherViewMode.COVER_FLOW -> CoverFlow3DView(
+                                        games = games,
+                                        selectedIndex = safeGameIdx,
+                                        activeGame = activeGame!!,
+                                        activeCover = activeCover,
+                                        activeSnap = activeSnap,
+                                        packRev = packRev,
+                                        previewAudio = previewAudio,
+                                        videoPlaybackActive = videoPlaybackActive,
+                                        onTogglePreviewAudio = {
+                                            previewAudio = !previewAudio
+                                            app.prefs.previewVideoAudioEnabled = previewAudio
+                                        },
+                                        isCompact = isCompact,
+                                        vm = vm,
+                                        onSelect = {
+                                            app.uiSfx.playFocus()
+                                            vm.selectedIndex.value = it
+                                        },
+                                        onLaunch = { onLaunchGame(it, null) },
+                                        onOpenVersions = {
+                                            app.uiSfx.playConfirm()
+                                            onOpenVersionPicker(it)
+                                        },
+                                        onDetail = {
+                                            app.uiSfx.playConfirm()
+                                            onOpenDetail(it)
+                                        }
+                                    )
+                                    LauncherViewMode.TILT_GRID -> TiltGridView(
+                                        games = games,
+                                        selectedIndex = safeGameIdx,
+                                        packRev = packRev,
+                                        isCompact = isCompact,
+                                        vm = vm,
+                                        onSelect = {
+                                            app.uiSfx.playFocus()
+                                            vm.selectedIndex.value = it
+                                        },
+                                        onLaunch = { onLaunchGame(it, null) }
+                                    )
+                                    LauncherViewMode.CINEMA -> CinemaShowcaseView(
+                                        games = games,
+                                        selectedIndex = safeGameIdx,
+                                        activeGame = activeGame!!,
+                                        activeCover = activeCover,
+                                        activeSnap = activeSnap,
+                                        packRev = packRev,
+                                        previewAudio = previewAudio,
+                                        videoPlaybackActive = videoPlaybackActive,
+                                        onTogglePreviewAudio = {
+                                            previewAudio = !previewAudio
+                                            app.prefs.previewVideoAudioEnabled = previewAudio
+                                        },
+                                        isCompact = isCompact,
+                                        vm = vm,
+                                        onSelect = {
+                                            app.uiSfx.playFocus()
+                                            vm.selectedIndex.value = it
+                                        },
+                                        onLaunch = { onLaunchGame(it, null) },
+                                        onDetail = {
+                                            app.uiSfx.playConfirm()
+                                            onOpenDetail(it)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        ThemedFooterBar(
+                            inHallHub = inHallHub,
+                            activeGame = activeGame,
+                            activeEnteredHall = activeEnteredHall,
+                            hallCount = hallCards.size,
+                            gameCount = games.size,
+                            isCompact = isCompact,
+                            hasAnalogSticks = profile.hasAnalogSticks
                         )
                     }
                 }
 
-                AnimatedVisibility(visible = showSearch) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { vm.searchQuery.value = it },
-                        placeholder = { Text("输入中文、全拼(bkm)、英文或游戏编号快速检索...", fontSize = 11.sp) },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedBorderColor = MuseumTheme.AccentCyan,
-                            unfocusedBorderColor = MuseumTheme.GlassBorder
-                        ),
-                        modifier = Modifier.fillMaxWidth()
+                if (activeTheme == LauncherThemeId.MINI_DECK) {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        MiniDeckLeftRail(
+                            activeTab = tab,
+                            isCompact = isCompact,
+                            onSelectTab = { t ->
+                                app.uiSfx.playFocus()
+                                vm.switchTab(t)
+                            },
+                            onCycleTab = { d ->
+                                app.uiSfx.playFocus()
+                                vm.cycleTab(d)
+                            },
+                            onOpenThemes = {
+                                app.uiSfx.playConfirm()
+                                onOpenSettings(0)
+                            },
+                            onOpenSearch = {
+                                app.uiSfx.playFocus()
+                                onToggleSearch()
+                            },
+                            onOpenBrowser = {
+                                app.uiSfx.playConfirm()
+                                onOpenBrowser(StorageBrowseMode.PICK_ROM_FOLDER)
+                            },
+                            onOpenSettings = {
+                                app.uiSfx.playConfirm()
+                                onOpenSettings(1)
+                            }
+                        )
+                        Box(Modifier.width(1.dp).fillMaxHeight().background(palette.borderSubtle))
+                        MainStageBody(Modifier.weight(1f).fillMaxHeight())
+                    }
+                } else {
+                    MainStageBody(Modifier.fillMaxSize())
+                }
+
+                if (toast != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 42.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(palette.bgDialog)
+                            .border(1.dp, palette.primary, RoundedCornerShape(18.dp))
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text(toast!!, color = palette.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                if (versionPickerGame != null) {
+                    VersionPickerDialog(
+                        game = versionPickerGame,
+                        swapAB = app.prefs.swapConfirmAB,
+                        coverBitmap = rememberAsyncGameCover(versionPickerGame, packRev, vm),
+                        onDismiss = onCloseVersionPicker,
+                        onSelectDefault = { selected ->
+                            app.uiSfx.playFocus()
+                            vm.selectVersionForGroup(versionPickerGame, selected)
+                        },
+                        onLaunchVersion = { selected ->
+                            vm.selectVersionForGroup(versionPickerGame, selected)
+                            onCloseVersionPicker()
+                            onLaunchGame(selected, null)
+                        }
                     )
                 }
 
-                // === SLEEK ONBOARDING CARD (when no ROM folder selected yet) ===
-                if (!hasFolder) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Brush.horizontalGradient(listOf(Color(0x447C4DFF), Color(0x330284C7))))
-                            .border(1.dp, Color(0x5538BDF8), RoundedCornerShape(12.dp))
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color(0xFF7DD3FC), modifier = Modifier.size(16.dp))
-                            Text(
-                                if (isCompact) "选取 TF 卡游戏目录，即刻唤醒 3D 掌机博物馆" else "开箱即用 · 支持直读 TF 卡与 Download 目录，自动聚合同名版本并配齐封面与金手指",
-                                color = Color.White,
-                                fontSize = if (isCompact) 10.sp else 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Button(
-                                onClick = { onOpenBrowser(StorageBrowseMode.PICK_ROM_FOLDER) },
-                                colors = ButtonDefaults.buttonColors(containerColor = MuseumTheme.AccentViolet),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp),
-                                modifier = Modifier.height(28.dp)
-                            ) {
-                                Text("选游戏目录", fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            }
-                            OutlinedButton(
-                                onClick = { vm.autoDetectDownloadPacks() },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
-                                modifier = Modifier.height(28.dp)
-                            ) {
-                                Text("搜媒体包", fontSize = 10.sp, color = Color(0xFF7DD3FC))
-                            }
-                        }
-                    }
-                }
-
-                if (scan.isScanning) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MuseumTheme.ObsidianPanel)
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = MuseumTheme.AccentCyan)
-                        Text("索引中 (${scan.count}) · ${scan.currentFile}", color = Color(0xFF7DD3FC), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        LinearProgressIndicator(modifier = Modifier.weight(1f), color = MuseumTheme.AccentViolet)
-                    }
-                }
-
-                // === MAIN EXHIBITION STAGE (LAYER 1 HALL HUB vs LAYER 2 GAME STAGE) ===
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    if (inHallHub) {
-                        if (hallCards.isEmpty()) {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Icon(tabIcon(tab), contentDescription = null, tint = Color(0xFF475569), modifier = Modifier.size(34.dp))
-                                    Text("当前${tab.label}暂无匹配的展馆", color = Color(0xFF94A3B8), fontSize = 13.sp)
-                                }
-                            }
-                        } else {
-                            HallHubView(
-                                halls = hallCards,
-                                selectedIndex = safeHallIdx,
-                                focusedHall = focusedHall!!,
-                                show3DCanvas = !dialogOpen,
-                                stickVelX = stickVelX,
-                                stickVelY = stickVelY,
-                                isCompact = isCompact,
-                                hasAnalogSticks = profile.hasAnalogSticks,
-                                vm = vm,
-                                onSelectHall = {
-                                    app.uiSfx.playFocus()
-                                    vm.setHallSelection(it)
-                                },
-                                onEnterHall = {
-                                    app.uiSfx.playConfirm()
-                                    vm.enterHall(it)
-                                }
-                            )
-                        }
-                    } else if (games.isEmpty()) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Icon(tabIcon(tab), contentDescription = null, tint = Color(0xFF475569), modifier = Modifier.size(34.dp))
-                                Text("当前展厅暂无匹配的藏品", color = Color(0xFF94A3B8), fontSize = 13.sp)
-                            }
-                        }
-                    } else {
-                        when (mode) {
-                            LauncherViewMode.STAGE_3D -> Stage3DView(
-                                games = games,
-                                selectedIndex = safeGameIdx,
-                                activeGame = activeGame!!,
-                                artworkBundle = activeBundle,
-                                shellSpec = activeShell!!,
-                                packRev = packRev,
-                                previewAudio = previewAudio,
-                                videoPlaybackActive = videoPlaybackActive,
-                                onTogglePreviewAudio = {
-                                    previewAudio = !previewAudio
-                                    app.prefs.previewVideoAudioEnabled = previewAudio
-                                },
-                                stickVelX = stickVelX,
-                                stickVelY = stickVelY,
-                                show3DCanvas = !dialogOpen,
-                                isCompact = isCompact,
-                                hasAnalogSticks = profile.hasAnalogSticks,
-                                vm = vm,
-                                onSelect = {
-                                    app.uiSfx.playFocus()
-                                    vm.selectedIndex.value = it
-                                },
-                                onLaunch = { onLaunchGame(it, null) },
-                                onOpenVersions = {
-                                    app.uiSfx.playConfirm()
-                                    onOpenVersionPicker(it)
-                                },
-                                onDetail = {
-                                    app.uiSfx.playConfirm()
-                                    onOpenDetail(it)
-                                }
-                            )
-                            LauncherViewMode.COVER_FLOW -> CoverFlow3DView(
-                                games = games,
-                                selectedIndex = safeGameIdx,
-                                activeGame = activeGame!!,
-                                activeCover = activeCover,
-                                activeSnap = activeSnap,
-                                packRev = packRev,
-                                previewAudio = previewAudio,
-                                videoPlaybackActive = videoPlaybackActive,
-                                onTogglePreviewAudio = {
-                                    previewAudio = !previewAudio
-                                    app.prefs.previewVideoAudioEnabled = previewAudio
-                                },
-                                isCompact = isCompact,
-                                vm = vm,
-                                onSelect = {
-                                    app.uiSfx.playFocus()
-                                    vm.selectedIndex.value = it
-                                },
-                                onLaunch = { onLaunchGame(it, null) },
-                                onOpenVersions = {
-                                    app.uiSfx.playConfirm()
-                                    onOpenVersionPicker(it)
-                                },
-                                onDetail = {
-                                    app.uiSfx.playConfirm()
-                                    onOpenDetail(it)
-                                }
-                            )
-                            LauncherViewMode.TILT_GRID -> TiltGridView(
-                                games = games,
-                                selectedIndex = safeGameIdx,
-                                packRev = packRev,
-                                isCompact = isCompact,
-                                vm = vm,
-                                onSelect = {
-                                    app.uiSfx.playFocus()
-                                    vm.selectedIndex.value = it
-                                },
-                                onLaunch = { onLaunchGame(it, null) }
-                            )
-                            LauncherViewMode.CINEMA -> CinemaShowcaseView(
-                                games = games,
-                                selectedIndex = safeGameIdx,
-                                activeGame = activeGame!!,
-                                activeCover = activeCover,
-                                activeSnap = activeSnap,
-                                packRev = packRev,
-                                previewAudio = previewAudio,
-                                videoPlaybackActive = videoPlaybackActive,
-                                onTogglePreviewAudio = {
-                                    previewAudio = !previewAudio
-                                    app.prefs.previewVideoAudioEnabled = previewAudio
-                                },
-                                isCompact = isCompact,
-                                vm = vm,
-                                onSelect = {
-                                    app.uiSfx.playFocus()
-                                    vm.selectedIndex.value = it
-                                },
-                                onLaunch = { onLaunchGame(it, null) },
-                                onDetail = {
-                                    app.uiSfx.playConfirm()
-                                    onOpenDetail(it)
-                                }
-                            )
-                        }
-                    }
-                }
-
-                // === CONSOLE KEYCAP FOOTER BAR ===
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        if (inHallHub) {
-                            item { KeycapLegend("A", "进入展馆") }
-                            item { KeycapLegend("方向", "选展馆") }
-                            item { KeycapLegend("L1/R1", "切分类") }
-                            if (!isCompact && !profile.hasAnalogSticks) {
-                                item { KeycapLegend("SEL+方向", "转体素") }
-                            }
-                            item { KeycapLegend("START", "设置") }
-                        } else {
-                            item { KeycapLegend("A", "启动") }
-                            if (activeGame?.isMultiVersion == true) {
-                                item { KeycapLegend("X", "换版本(${activeGame.versionCount})") }
-                            } else {
-                                item { KeycapLegend("X", "收藏") }
-                            }
-                            item { KeycapLegend("Y", "档案") }
-                            if (activeEnteredHall != null) {
-                                item { KeycapLegend("B", "返回展馆") }
-                            }
-                            item { KeycapLegend("L1/R1", "展馆") }
-                            item { KeycapLegend("L2/R2", "视图") }
-                            if (!isCompact && !profile.hasAnalogSticks) {
-                                item { KeycapLegend("SEL+方向", "转3D") }
-                            }
-                            item { KeycapLegend("START", "设置") }
-                        }
-                    }
-                    Text(
-                        if (inHallHub) "${hallCards.size} 个展馆" else "${games.size} 款藏品",
-                        color = Color(0xFF7DD3FC),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold
+                if (detailGame != null) {
+                    GameDetailDialog(
+                        game = detailGame,
+                        onDismiss = onCloseDetail,
+                        onLaunch = { r, slot ->
+                            onCloseDetail()
+                            onLaunchGame(r, slot)
+                        },
+                        onSelectVersion = { selected ->
+                            app.uiSfx.playFocus()
+                            vm.selectVersionForGroup(detailGame, selected)
+                        },
+                        onToggleFavorite = { g ->
+                            app.uiSfx.playFavorite()
+                            vm.toggleFavorite(g)
+                        },
+                        onRomUpdated = { vm.refreshFromDb() }
                     )
                 }
-            }
 
-            if (toast != null) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 42.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Color(0xEE0B101D))
-                        .border(1.dp, MuseumTheme.AccentCyan, RoundedCornerShape(18.dp))
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                ) {
-                    Text(toast!!, color = Color.White, fontSize = 11.sp)
+                if (showSettings) {
+                    SettingsDialog(
+                        initialSectionIndex = settingsInitialSection,
+                        activeTheme = activeTheme,
+                        onSelectTheme = { vm.setLauncherTheme(it) },
+                        activeViewMode = mode,
+                        onSelectViewMode = { vm.setViewMode(it) },
+                        packStatus = extStatus,
+                        permissionRevision = permissionRev,
+                        mergeVersions = mergeVersions,
+                        onToggleMergeVersions = { vm.setMergeVersions(it) },
+                        onPickRomFolder = { onOpenBrowser(StorageBrowseMode.PICK_ROM_FOLDER) },
+                        onPickVideoFolder = { safVideoPicker.launch(null) },
+                        onRescan = { vm.rescanCurrentFolder() },
+                        onAutoDetectDownloadPacks = { vm.autoDetectDownloadPacks() },
+                        onPickExtPackFolder = { onOpenBrowser(StorageBrowseMode.PICK_PACK_FOLDER) },
+                        onPickExtPackFile = { onOpenBrowser(StorageBrowseMode.PICK_PACK_FILE) },
+                        onPickExtMultiSaf = { safMultiPackPicker.launch(arrayOf("*/*")) },
+                        onPickExtImagesZip = { extImagesPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
+                        onPickExtVideoZip = { extVideoPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
+                        onPickExtCatalogOrCheats = { extDbPicker.launch(arrayOf("*/*")) },
+                        onClearExtPacks = { vm.unmountExternalPacks() },
+                        onDismiss = onCloseSettings,
+                        onKpaProfileChanged = onKpaProfileChanged
+                    )
                 }
-            }
 
-            if (versionPickerGame != null) {
-                VersionPickerDialog(
-                    game = versionPickerGame,
-                    swapAB = app.prefs.swapConfirmAB,
-                    coverBitmap = rememberAsyncGameCover(versionPickerGame, packRev, vm),
-                    onDismiss = onCloseVersionPicker,
-                    onSelectDefault = { selected ->
-                        app.uiSfx.playFocus()
-                        vm.selectVersionForGroup(versionPickerGame, selected)
-                    },
-                    onLaunchVersion = { selected ->
-                        vm.selectVersionForGroup(versionPickerGame, selected)
-                        onCloseVersionPicker()
-                        onLaunchGame(selected, null)
-                    }
-                )
-            }
-
-            if (detailGame != null) {
-                GameDetailDialog(
-                    game = detailGame,
-                    onDismiss = onCloseDetail,
-                    onLaunch = { r, slot ->
-                        onCloseDetail()
-                        onLaunchGame(r, slot)
-                    },
-                    onSelectVersion = { selected ->
-                        app.uiSfx.playFocus()
-                        vm.selectVersionForGroup(detailGame, selected)
-                    },
-                    onToggleFavorite = { g ->
-                        app.uiSfx.playFavorite()
-                        vm.toggleFavorite(g)
-                    },
-                    onRomUpdated = { vm.refreshFromDb() }
-                )
-            }
-
-            if (showSettings) {
-                SettingsDialog(
-                    packStatus = extStatus,
-                    permissionRevision = permissionRev,
-                    mergeVersions = mergeVersions,
-                    onToggleMergeVersions = { vm.setMergeVersions(it) },
-                    onPickRomFolder = { onOpenBrowser(StorageBrowseMode.PICK_ROM_FOLDER) },
-                    onPickVideoFolder = { safVideoPicker.launch(null) },
-                    onRescan = { vm.rescanCurrentFolder() },
-                    onAutoDetectDownloadPacks = { vm.autoDetectDownloadPacks() },
-                    onPickExtPackFolder = { onOpenBrowser(StorageBrowseMode.PICK_PACK_FOLDER) },
-                    onPickExtPackFile = { onOpenBrowser(StorageBrowseMode.PICK_PACK_FILE) },
-                    onPickExtMultiSaf = { safMultiPackPicker.launch(arrayOf("*/*")) },
-                    onPickExtImagesZip = { extImagesPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
-                    onPickExtVideoZip = { extVideoPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
-                    onPickExtCatalogOrCheats = { extDbPicker.launch(arrayOf("*/*")) },
-                    onClearExtPacks = { vm.unmountExternalPacks() },
-                    onDismiss = onCloseSettings,
-                    onKpaProfileChanged = onKpaProfileChanged
-                )
-            }
-
-            if (browserMode != null) {
-                StorageBrowserDialog(
-                    mode = browserMode,
-                    permissionRevision = permissionRev,
-                    onSelectDirectory = { dir ->
-                        when (browserMode) {
-                            StorageBrowseMode.PICK_ROM_FOLDER -> vm.selectRomDirectoryFile(dir)
-                            else -> vm.mountExternalPackDirectoryFile(dir)
-                        }
-                    },
-                    onSelectPackFile = { f ->
-                        vm.mountSinglePackFile(f)
-                    },
-                    onOpenSystemSafMultiFile = { safMultiPackPicker.launch(arrayOf("*/*")) },
-                    onOpenSystemSafTree = { safRomPicker.launch(null) },
-                    onDismiss = onCloseBrowser
-                )
+                if (browserMode != null) {
+                    StorageBrowserDialog(
+                        mode = browserMode,
+                        permissionRevision = permissionRev,
+                        onSelectDirectory = { dir ->
+                            when (browserMode) {
+                                StorageBrowseMode.PICK_ROM_FOLDER -> vm.selectRomDirectoryFile(dir)
+                                else -> vm.mountExternalPackDirectoryFile(dir)
+                            }
+                        },
+                        onSelectPackFile = { f ->
+                            vm.mountSinglePackFile(f)
+                        },
+                        onOpenSystemSafMultiFile = { safMultiPackPicker.launch(arrayOf("*/*")) },
+                        onOpenSystemSafTree = { safRomPicker.launch(null) },
+                        onDismiss = onCloseBrowser
+                    )
+                }
             }
         }
     }
 }
 
-@Composable
-private fun HudCircleButton(
-    icon: ImageVector,
-    contentDescription: String,
-    tint: Color,
-    isCompact: Boolean,
-    onClick: () -> Unit
-) {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .size(if (isCompact) 26.dp else 30.dp)
-            .clip(CircleShape)
-            .background(Color(0x24FFFFFF))
-            .border(0.8.dp, MuseumTheme.GlassBorder, CircleShape)
-            .clickable(onClick = onClick)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = tint,
-            modifier = Modifier.size(if (isCompact) 14.dp else 16.dp)
-        )
-    }
-}
-
-private fun editionBadgeColor(kind: RomEditionKind): Color = when (kind) {
+internal fun editionBadgeColor(kind: RomEditionKind): Color = when (kind) {
     RomEditionKind.CHINESE -> Color(0xFF34D399)
     RomEditionKind.USA -> Color(0xFF38BDF8)
     RomEditionKind.JAPAN -> Color(0xFFF472B6)
     RomEditionKind.EUROPE -> Color(0xFFA78BFA)
     RomEditionKind.HACK -> Color(0xFFFBBF24)
     RomEditionKind.OTHER -> Color(0xFF94A3B8)
-}
-
-@Composable
-private fun HallHubView(
-    halls: List<MuseumHallCard>,
-    selectedIndex: Int,
-    focusedHall: MuseumHallCard,
-    show3DCanvas: Boolean,
-    stickVelX: Float,
-    stickVelY: Float,
-    isCompact: Boolean,
-    hasAnalogSticks: Boolean,
-    vm: LauncherViewModel,
-    onSelectHall: (Int) -> Unit,
-    onEnterHall: (MuseumHallCard) -> Unit
-) {
-    val gridState = rememberLazyGridState()
-    LaunchedEffect(selectedIndex) {
-        if (selectedIndex in halls.indices) {
-            gridState.animateScrollToItem(selectedIndex)
-        }
-    }
-    val accentCol = Color(focusedHall.accentArgb)
-    val cols = if (isCompact) 2 else 3
-
-    Row(
-        modifier = Modifier.fillMaxSize(),
-        horizontalArrangement = Arrangement.spacedBy(if (isCompact) 10.dp else 16.dp)
-    ) {
-        // Left: Rotating 3D Voxel Pedestal + Hall Spotlight Card
-        Column(
-            modifier = Modifier
-                .weight(if (isCompact) 0.44f else 0.40f)
-                .fillMaxHeight(),
-            verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 10.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Brush.radialGradient(listOf(accentCol.copy(alpha = 0.28f), MuseumTheme.ObsidianPanel)))
-                    .border(0.8.dp, accentCol.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
-            ) {
-                if (show3DCanvas) {
-                    Voxel3DShowcase(
-                        voxelKey = focusedHall.voxelKey,
-                        stickVelX = stickVelX,
-                        stickVelY = stickVelY,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                Text(
-                    focusedHall.badgeLabel,
-                    color = Color(0xFF0A0D14),
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Black,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(8.dp)
-                        .background(accentCol, RoundedCornerShape(5.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-                Text(
-                    if (hasAnalogSticks) "右摇杆 / 触屏旋转 3D 体素" else "拖拽 / SEL+方向 旋转体素",
-                    color = Color(0x99CBD5E1),
-                    fontSize = 9.sp,
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 5.dp)
-                )
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MuseumTheme.ObsidianPanel)
-                    .border(0.8.dp, MuseumTheme.GlassBorder, RoundedCornerShape(14.dp))
-                    .padding(horizontal = if (isCompact) 10.dp else 12.dp, vertical = if (isCompact) 8.dp else 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            focusedHall.title,
-                            color = Color.White,
-                            fontSize = if (isCompact) 15.sp else 18.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            focusedHall.subtitle,
-                            color = accentCol,
-                            fontSize = 10.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Text(
-                        "${focusedHall.count} 作",
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .background(Color(0x28FFFFFF), RoundedCornerShape(8.dp))
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
-
-                if (focusedHall.previewGames.isNotEmpty()) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        focusedHall.previewGames.take(3).forEach { pg ->
-                            val bmp = rememberAsyncGameCover(pg, 0, vm)
-                            Box(
-                                modifier = Modifier
-                                    .size(if (isCompact) 28.dp else 34.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(0xFF101727))
-                                    .border(0.6.dp, MuseumTheme.GlassBorder, RoundedCornerShape(6.dp))
-                            ) {
-                                if (bmp != null) {
-                                    Image(
-                                        bitmap = bmp.asImageBitmap(),
-                                        contentDescription = pg.displayTitle,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(if (isCompact) 32.dp else 38.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(Brush.horizontalGradient(listOf(MuseumTheme.AccentViolet, accentCol)))
-                        .clickable { onEnterHall(focusedHall) }
-                ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        if (focusedHall.count > 0) "进入展馆 (A)" else "暂无藏品",
-                        color = Color.White,
-                        fontSize = if (isCompact) 11.sp else 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-
-        // Right: Crisp 16-bit Pixel-Art Hall Cover Grid
-        LazyVerticalGrid(
-            state = gridState,
-            columns = GridCells.Fixed(cols),
-            modifier = Modifier.weight(if (isCompact) 0.56f else 0.60f).fillMaxHeight(),
-            horizontalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 11.dp),
-            verticalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 11.dp)
-        ) {
-            itemsIndexed(halls, key = { _, h -> h.id }) { idx, hall ->
-                val isSel = idx == selectedIndex
-                val hAccent = Color(hall.accentArgb)
-                val scale by animateFloatAsState(if (isSel) 1.04f else 1.0f, label = "hallScale")
-                Column(
-                    modifier = Modifier
-                        .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                        }
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (isSel) hAccent.copy(alpha = 0.20f) else MuseumTheme.ObsidianCard)
-                        .border(
-                            if (isSel) 2.dp else 0.8.dp,
-                            if (isSel) hAccent else MuseumTheme.GlassBorder,
-                            RoundedCornerShape(12.dp)
-                        )
-                        .clickable {
-                            if (isSel) onEnterHall(hall) else onSelectHall(idx)
-                        }
-                        .padding(if (isCompact) 5.dp else 6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF0B101D))
-                    ) {
-                        val hallBmp = rememberAsyncHallPixelCover(hall)
-                        if (hallBmp != null) {
-                            Image(
-                                bitmap = hallBmp.asImageBitmap(),
-                                contentDescription = hall.title,
-                                contentScale = ContentScale.Crop,
-                                filterQuality = FilterQuality.None,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                        Text(
-                            hall.badgeLabel,
-                            color = Color(0xFF0A0D14),
-                            fontSize = 8.sp,
-                            fontWeight = FontWeight.Black,
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(4.dp)
-                                .background(hAccent, RoundedCornerShape(4.dp))
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                        )
-                        Text(
-                            "${hall.count}",
-                            color = Color.White,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(4.dp)
-                                .background(Color(0xCC0B101D), RoundedCornerShape(4.dp))
-                                .padding(horizontal = 5.dp, vertical = 1.dp)
-                        )
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        hall.title,
-                        color = Color.White,
-                        fontSize = if (isCompact) 10.sp else 12.sp,
-                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-    }
 }
 
 @Composable
@@ -1521,6 +1320,7 @@ private fun VersionPickerDialog(
     onSelectDefault: (UserRomEntry) -> Unit,
     onLaunchVersion: (UserRomEntry) -> Unit
 ) {
+    val palette = LocalLauncherPalette.current
     val activeIdx = remember(game.groupKey, game.activeRom.romId) {
         game.versions.indexOfFirst { it.rom.romId == game.activeRom.romId }.coerceAtLeast(0)
     }
@@ -1539,9 +1339,9 @@ private fun VersionPickerDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth(if (isCompact) 0.92f else 0.68f)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xF7090E1B))
-                    .border(1.dp, MuseumTheme.AccentCyan.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(palette.cardRadiusDp.dp))
+                    .background(palette.bgDialog)
+                    .border(1.2.dp, palette.borderFocus, RoundedCornerShape(palette.cardRadiusDp.dp))
                     .padding(if (isCompact) 12.dp else 18.dp)
                     .focusRequester(focusRequester)
                     .focusable()
@@ -1586,8 +1386,8 @@ private fun VersionPickerDialog(
                         Box(
                             modifier = Modifier
                                 .size(46.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color(0xFF101727))
+                                .clip(RoundedCornerShape(palette.chipRadiusDp.dp))
+                                .background(palette.bgSubtle)
                         ) {
                             if (coverBitmap != null) {
                                 Image(
@@ -1601,7 +1401,7 @@ private fun VersionPickerDialog(
                         Column {
                             Text(
                                 "${game.displayTitle} · 版本选择",
-                                color = Color.White,
+                                color = palette.textPrimary,
                                 fontSize = if (isCompact) 14.sp else 16.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
@@ -1609,7 +1409,7 @@ private fun VersionPickerDialog(
                             )
                             Text(
                                 "共收录 ${game.versionCount} 个版本 · A 直接启动选中版 / B 返回",
-                                color = Color(0xFF7DD3FC),
+                                color = palette.textSecondary,
                                 fontSize = 10.sp
                             )
                         }
@@ -1619,7 +1419,7 @@ private fun VersionPickerDialog(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                         modifier = Modifier.height(30.dp)
                     ) {
-                        Text("关闭", color = Color.White, fontSize = 11.sp)
+                        Text("关闭", color = palette.textPrimary, fontSize = 11.sp)
                     }
                 }
 
@@ -1630,12 +1430,12 @@ private fun VersionPickerDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(if (isFocused) Color(0x3338BDF8) else Color(0x16FFFFFF))
+                            .clip(RoundedCornerShape(palette.chipRadiusDp.dp))
+                            .background(if (isFocused) palette.primary.copy(alpha = 0.16f) else palette.bgElevated)
                             .border(
                                 if (isFocused) 1.5.dp else 0.8.dp,
-                                if (isFocused) MuseumTheme.AccentCyan else MuseumTheme.GlassBorder,
-                                RoundedCornerShape(11.dp)
+                                if (isFocused) palette.borderFocus else palette.borderSubtle,
+                                RoundedCornerShape(palette.chipRadiusDp.dp)
                             )
                             .clickable {
                                 focusedIdx = idx
@@ -1657,7 +1457,7 @@ private fun VersionPickerDialog(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 ver.rom.fileName,
-                                color = Color.White,
+                                color = palette.textPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
@@ -1665,360 +1465,23 @@ private fun VersionPickerDialog(
                             )
                             Text(
                                 "${ver.versionTag}${if (isCurrActive) " · 当前默认" else ""}",
-                                color = if (isCurrActive) Color(0xFF38BDF8) else Color(0xFF94A3B8),
+                                color = if (isCurrActive) palette.primary else palette.textMuted,
                                 fontSize = 10.sp,
                                 maxLines = 1
                             )
                         }
                         Button(
                             onClick = { onLaunchVersion(ver.rom) },
-                            colors = ButtonDefaults.buttonColors(containerColor = MuseumTheme.AccentViolet),
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.ctaBg),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                             modifier = Modifier.height(30.dp)
                         ) {
-                            Text("启动", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("启动", color = palette.onCta, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun Stage3DView(
-    games: List<AggregatedGame>,
-    selectedIndex: Int,
-    activeGame: AggregatedGame,
-    artworkBundle: RomArtworkBundle?,
-    shellSpec: CartridgeShellSpec,
-    packRev: Int,
-    previewAudio: Boolean,
-    videoPlaybackActive: Boolean,
-    onTogglePreviewAudio: () -> Unit,
-    stickVelX: Float,
-    stickVelY: Float,
-    show3DCanvas: Boolean,
-    isCompact: Boolean,
-    hasAnalogSticks: Boolean,
-    vm: LauncherViewModel,
-    onSelect: (Int) -> Unit,
-    onLaunch: (UserRomEntry) -> Unit,
-    onOpenVersions: (AggregatedGame) -> Unit,
-    onDetail: (AggregatedGame) -> Unit
-) {
-    val activeRom = activeGame.activeRom
-    val context = LocalContext.current
-    val app = context.applicationContext as GbaStudioApp
-    val cheatCount by produceState(
-        initialValue = 0,
-        key1 = activeRom.romId,
-        key2 = packRev
-    ) {
-        value = vm.loadCheatCountAsync(activeRom)
-    }
-    val award = activeGame.famitsuAward
-    val genre = activeGame.resolvedGenre
-    val studio = activeGame.resolvedStudio
-    val era = remember(activeGame.groupKey, activeGame.releaseYear) {
-        MuseumTaxonomy.classifyYear(activeGame.releaseYear)
-    }
-    val series = activeGame.resolvedSeries
-
-    val stageGlow = when (award?.tier) {
-        FamitsuTier.PLATINUM -> Color(0x4438BDF8)
-        FamitsuTier.GOLD -> Color(0x44F59E0B)
-        FamitsuTier.SILVER -> Color(0x3394A3B8)
-        else -> Color(0x337C4DFF)
-    }
-
-    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (isCompact) 5.dp else 8.dp)) {
-        Row(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(if (isCompact) 10.dp else 16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Left: Radial Halo + 3D OpenGL Box & Cartridge Stage
-            Box(
-                modifier = Modifier
-                    .weight(if (isCompact) 0.44f else 0.47f)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Brush.radialGradient(listOf(stageGlow, Color.Transparent)))
-            ) {
-                if (show3DCanvas && artworkBundle != null) {
-                    Gba3DShowcase(
-                        coverBitmap = artworkBundle.frontCover,
-                        backBitmap = artworkBundle.backCover,
-                        spineBitmap = artworkBundle.spine,
-                        labelBitmap = artworkBundle.cartLabel,
-                        shellSpec = shellSpec,
-                        stickVelX = stickVelX,
-                        stickVelY = stickVelY,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                Text(
-                    if (hasAnalogSticks) "右摇杆 / 触屏 360° 赏玩" else "拖拽 / Select+方向键 赏玩 3D 盒装",
-                    color = Color(0x88CBD5E1),
-                    fontSize = 9.sp,
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp)
-                )
-            }
-
-            // Right: Obsidian Glass Gallery Dossier + Cinema Preview + Focused Action Bar
-            Column(
-                modifier = Modifier
-                    .weight(if (isCompact) 0.56f else 0.53f)
-                    .fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(if (isCompact) 5.dp else 8.dp)
-            ) {
-                // Header Dossier Card
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MuseumTheme.ObsidianPanel)
-                        .border(0.8.dp, MuseumTheme.GlassBorder, RoundedCornerShape(14.dp))
-                        .padding(horizontal = if (isCompact) 10.dp else 12.dp, vertical = if (isCompact) 7.dp else 9.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            val logoBmp = artworkBundle?.logo
-                            if (logoBmp != null) {
-                                Image(
-                                    bitmap = logoBmp.asImageBitmap(),
-                                    contentDescription = activeGame.displayTitle,
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .heightIn(max = if (isCompact) 26.dp else 34.dp)
-                                        .widthIn(max = if (isCompact) 96.dp else 135.dp)
-                                )
-                            }
-                            Text(
-                                text = activeGame.displayTitle,
-                                color = Color.White,
-                                fontSize = if (isCompact) 15.sp else 19.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (award != null) {
-                            FamitsuMedalBadge(award = award, compact = isCompact)
-                        }
-                    }
-
-                    // Visual Icon Meta Strip
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        item { BadgeTag(activeGame.activeEdition.badgeLabel, editionBadgeColor(activeGame.activeEdition)) }
-                        item {
-                            MetaIconPill(text = studio.displayName) {
-                                StudioEmblemBadge(studio = studio, size = 16.dp)
-                            }
-                        }
-                        item {
-                            MetaIconPill(text = genre.label) {
-                                GenreIconBadge(genre = genre, size = 16.dp)
-                            }
-                        }
-                        if (era != null) {
-                            item {
-                                MetaIconPill(text = era.label) {
-                                    YearEraBadge(era = era, size = 16.dp)
-                                }
-                            }
-                        }
-                        if (series.isNotEmpty()) {
-                            item {
-                                MetaIconPill(text = series) {
-                                    SeriesEmblemCanvas(seriesName = series, size = 16.dp)
-                                }
-                            }
-                        }
-                        if (cheatCount > 0) {
-                            item { BadgeTag("作弊 $cheatCount", Color(0xFF10B981)) }
-                        }
-                    }
-
-                    // Inline Multi-Version Quick Bar
-                    if (activeGame.isMultiVersion) {
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            items(activeGame.versions.take(4)) { ver ->
-                                val isCurr = ver.rom.romId == activeRom.romId
-                                val edCol = editionBadgeColor(ver.edition)
-                                Text(
-                                    text = if (isCurr) "● ${ver.edition.badgeLabel}" else ver.edition.badgeLabel,
-                                    color = if (isCurr) Color(0xFF0A0D14) else Color(0xFFE2E8F0),
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(if (isCurr) edCol else Color(0x22FFFFFF))
-                                        .border(0.7.dp, edCol.copy(alpha = if (isCurr) 1f else 0.5f), RoundedCornerShape(6.dp))
-                                        .clickable {
-                                            app.uiSfx.playFocus()
-                                            vm.selectVersionForGroup(activeGame, ver.rom)
-                                        }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                            if (activeGame.versions.size > 4) {
-                                item {
-                                    Text(
-                                        "+${activeGame.versions.size - 4} 全部(X)",
-                                        color = Color(0xFF7DD3FC),
-                                        fontSize = 9.sp,
-                                        modifier = Modifier
-                                            .clickable { onOpenVersions(activeGame) }
-                                            .padding(horizontal = 4.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Video / Dynamic Snap Showcase
-                if (artworkBundle != null) {
-                    GameVideoOrSnapPreview(
-                        videoUri = activeRom.videoUri,
-                        externalVideoGameId = activeGame.artworkRom.pmGameId,
-                        packRevision = packRev,
-                        snapBitmap = artworkBundle.snap,
-                        fallbackCover = artworkBundle.frontCover,
-                        audioEnabled = previewAudio,
-                        playbackActive = videoPlaybackActive,
-                        onToggleAudio = onTogglePreviewAudio,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .border(0.8.dp, MuseumTheme.GlassBorder, RoundedCornerShape(14.dp))
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xFF0E121B))
-                            .border(0.8.dp, MuseumTheme.GlassBorder, RoundedCornerShape(14.dp))
-                    )
-                }
-
-                // Focused Console Action Bar
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(if (isCompact) 34.dp else 40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Brush.horizontalGradient(listOf(MuseumTheme.AccentViolet, Color(0xFF0EA5E9))))
-                            .clickable { onLaunch(activeRom) }
-                    ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("启动(${activeGame.activeEdition.badgeLabel})", color = Color.White, fontSize = if (isCompact) 11.sp else 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                    }
-
-                    if (activeGame.isMultiVersion) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                            modifier = Modifier
-                                .height(if (isCompact) 34.dp else 40.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MuseumTheme.ObsidianCard)
-                                .border(1.dp, MuseumTheme.AccentCyan.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
-                                .clickable { onOpenVersions(activeGame) }
-                                .padding(horizontal = if (isCompact) 9.dp else 12.dp)
-                        ) {
-                            Text("${activeGame.versionCount}版本(X)", color = Color(0xFF7DD3FC), fontSize = if (isCompact) 10.sp else 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier
-                            .height(if (isCompact) 34.dp else 40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MuseumTheme.ObsidianCard)
-                            .border(1.dp, MuseumTheme.GlassBorder, RoundedCornerShape(12.dp))
-                            .clickable { onDetail(activeGame) }
-                            .padding(horizontal = if (isCompact) 9.dp else 12.dp)
-                    ) {
-                        Icon(Icons.Default.MenuBook, contentDescription = null, tint = Color(0xFF7DD3FC), modifier = Modifier.size(14.dp))
-                        Text(if (isCompact) "档案" else "档案 · 金手指", color = Color.White, fontSize = if (isCompact) 10.sp else 12.sp)
-                    }
-
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(if (isCompact) 34.dp else 40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MuseumTheme.ObsidianCard)
-                            .border(
-                                1.dp,
-                                if (activeGame.isFavorite) Color(0x88FF4D6D) else MuseumTheme.GlassBorder,
-                                RoundedCornerShape(12.dp)
-                            )
-                            .clickable {
-                                app.uiSfx.playFavorite()
-                                vm.toggleFavorite(activeGame)
-                            }
-                    ) {
-                        Icon(
-                            imageVector = if (activeGame.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            contentDescription = "收藏",
-                            tint = if (activeGame.isFavorite) Color(0xFFFF4D6D) else Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        BottomCarouselStrip(games, selectedIndex, packRev, isCompact, vm, onSelect, onLaunch)
-    }
-}
-
-@Composable
-private fun MetaIconPill(
-    text: String,
-    icon: @Composable () -> Unit
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color(0x20FFFFFF))
-            .padding(horizontal = 5.dp, vertical = 2.dp)
-    ) {
-        icon()
-        Text(text, color = Color(0xFFE2E8F0), fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -2040,6 +1503,7 @@ private fun CoverFlow3DView(
     onOpenVersions: (AggregatedGame) -> Unit,
     onDetail: (AggregatedGame) -> Unit
 ) {
+    val palette = LocalLauncherPalette.current
     val listState = rememberLazyListState()
     LaunchedEffect(selectedIndex) {
         listState.animateScrollToItem((selectedIndex - if (isCompact) 1 else 2).coerceAtLeast(0))
@@ -2087,12 +1551,12 @@ private fun CoverFlow3DView(
                     Box(
                         modifier = Modifier
                             .size(cardSize)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xFF0E1320))
+                            .clip(RoundedCornerShape(palette.cardRadiusDp.dp))
+                            .background(palette.bgElevated)
                             .border(
                                 if (isSel) 2.5.dp else 1.dp,
-                                if (isSel) MuseumTheme.AccentCyan else MuseumTheme.GlassBorder,
-                                RoundedCornerShape(14.dp)
+                                if (isSel) palette.borderFocus else palette.borderSubtle,
+                                RoundedCornerShape(palette.cardRadiusDp.dp)
                             )
                     ) {
                         if (bmp != null) {
@@ -2107,25 +1571,13 @@ private fun CoverFlow3DView(
                         if (item.isMultiVersion) {
                             Text(
                                 "${item.versionCount}版本",
-                                color = Color(0xFF0A0D14),
+                                color = palette.onPrimary,
                                 fontSize = 8.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier
                                     .align(Alignment.TopStart)
                                     .padding(5.dp)
-                                    .background(Color(0xFF38BDF8), RoundedCornerShape(4.dp))
-                                    .padding(horizontal = 4.dp, vertical = 1.dp)
-                            )
-                        } else if (item.activeRom.isHack) {
-                            Text(
-                                "改版",
-                                color = Color.Black,
-                                fontSize = 8.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(5.dp)
-                                    .background(Color(0xFFFBBF24), RoundedCornerShape(4.dp))
+                                    .background(palette.primary, RoundedCornerShape(4.dp))
                                     .padding(horizontal = 4.dp, vertical = 1.dp)
                             )
                         }
@@ -2137,10 +1589,10 @@ private fun CoverFlow3DView(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (isCompact) 68.dp else 90.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(MuseumTheme.ObsidianPanel)
-                .border(0.8.dp, MuseumTheme.GlassBorder, RoundedCornerShape(14.dp))
+                .height(if (isCompact) 66.dp else 86.dp)
+                .clip(RoundedCornerShape(palette.cardRadiusDp.dp))
+                .background(palette.bgElevated)
+                .border(0.8.dp, palette.borderSubtle, RoundedCornerShape(palette.cardRadiusDp.dp))
                 .padding(if (isCompact) 7.dp else 10.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -2156,22 +1608,23 @@ private fun CoverFlow3DView(
                     playbackActive = videoPlaybackActive,
                     onToggleAudio = onTogglePreviewAudio,
                     showBadge = false,
-                    modifier = Modifier.width(if (isCompact) 84.dp else 116.dp).fillMaxHeight()
+                    cornerRadius = palette.chipRadiusDp.dp,
+                    modifier = Modifier.width(if (isCompact) 80.dp else 112.dp).fillMaxHeight()
                 )
             } else {
                 Box(
                     modifier = Modifier
-                        .width(if (isCompact) 84.dp else 116.dp)
+                        .width(if (isCompact) 80.dp else 112.dp)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF0E1320))
+                        .clip(RoundedCornerShape(palette.chipRadiusDp.dp))
+                        .background(palette.bgSubtle)
                 )
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         activeGame.displayTitle,
-                        color = Color.White,
+                        color = palette.textPrimary,
                         fontSize = if (isCompact) 13.sp else 16.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -2187,7 +1640,7 @@ private fun CoverFlow3DView(
                         activeGame.resolvedGenre.label,
                         activeGame.releaseYear.takeIf { it.isNotBlank() }
                     ).joinToString(" · "),
-                    color = Color(0xFF94A3B8), fontSize = if (isCompact) 10.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    color = palette.textSecondary, fontSize = if (isCompact) 10.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
             if (activeGame.isMultiVersion) {
@@ -2195,19 +1648,19 @@ private fun CoverFlow3DView(
                     onClick = { onOpenVersions(activeGame) },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     modifier = Modifier.height(if (isCompact) 30.dp else 34.dp)
-                ) { Text("${activeGame.versionCount}版(X)", fontSize = 10.sp, color = Color(0xFF7DD3FC)) }
+                ) { Text("${activeGame.versionCount}版(X)", fontSize = 10.sp, color = palette.primary) }
             }
             OutlinedButton(
                 onClick = { onDetail(activeGame) },
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                 modifier = Modifier.height(if (isCompact) 30.dp else 34.dp)
-            ) { Text("档案", fontSize = 11.sp, color = Color.White) }
+            ) { Text("档案", fontSize = 11.sp, color = palette.textPrimary) }
             Button(
                 onClick = { onLaunch(activeGame.activeRom) },
-                colors = ButtonDefaults.buttonColors(containerColor = MuseumTheme.AccentViolet),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.ctaBg),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
                 modifier = Modifier.height(if (isCompact) 30.dp else 34.dp)
-            ) { Text("启动", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+            ) { Text("启动", color = palette.onCta, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
         }
     }
 }
@@ -2222,6 +1675,7 @@ private fun TiltGridView(
     onSelect: (Int) -> Unit,
     onLaunch: (UserRomEntry) -> Unit
 ) {
+    val palette = LocalLauncherPalette.current
     val gridState = rememberLazyGridState()
     LaunchedEffect(selectedIndex) {
         if (selectedIndex in games.indices) {
@@ -2247,9 +1701,13 @@ private fun TiltGridView(
                         scaleY = scale
                         rotationX = if (isSel) 4f else 0f
                     }
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (isSel) Color(0x447C4DFF) else MuseumTheme.ObsidianCard)
-                    .border(if (isSel) 2.dp else 0.8.dp, if (isSel) MuseumTheme.AccentCyan else MuseumTheme.GlassBorder, RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(palette.cardRadiusDp.dp))
+                    .background(if (isSel) palette.primary.copy(alpha = 0.16f) else palette.bgElevated)
+                    .border(
+                        if (isSel) 2.dp else 0.8.dp,
+                        if (isSel) palette.borderFocus else palette.borderSubtle,
+                        RoundedCornerShape(palette.cardRadiusDp.dp)
+                    )
                     .clickable { if (isSel) onLaunch(item.activeRom) else onSelect(idx) }
                     .padding(5.dp)
             ) {
@@ -2257,8 +1715,8 @@ private fun TiltGridView(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF0E1320))
+                        .clip(RoundedCornerShape((palette.cardRadiusDp - 2).coerceAtLeast(2).dp))
+                        .background(palette.bgSubtle)
                 ) {
                     if (bmp != null) {
                         Image(
@@ -2271,13 +1729,13 @@ private fun TiltGridView(
                     if (item.isMultiVersion) {
                         Text(
                             "${item.versionCount}版",
-                            color = Color(0xFF0A0D14),
+                            color = palette.onPrimary,
                             fontSize = 8.sp,
                             fontWeight = FontWeight.Black,
                             modifier = Modifier
                                 .align(Alignment.TopStart)
                                 .padding(4.dp)
-                                .background(Color(0xFF38BDF8), RoundedCornerShape(4.dp))
+                                .background(palette.primary, RoundedCornerShape(4.dp))
                                 .padding(horizontal = 4.dp, vertical = 1.dp)
                         )
                     }
@@ -2286,7 +1744,14 @@ private fun TiltGridView(
                     }
                 }
                 Spacer(Modifier.height(4.dp))
-                Text(item.displayTitle, color = Color.White, fontSize = if (isCompact) 10.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    item.displayTitle,
+                    color = if (isSel) palette.textPrimary else palette.textSecondary,
+                    fontSize = if (isCompact) 10.sp else 11.sp,
+                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -2309,6 +1774,7 @@ private fun CinemaShowcaseView(
     onLaunch: (UserRomEntry) -> Unit,
     onDetail: (AggregatedGame) -> Unit
 ) {
+    val palette = LocalLauncherPalette.current
     val activeAward = activeGame.famitsuAward
     val genre = activeGame.resolvedGenre
     val activeRom = activeGame.activeRom
@@ -2318,9 +1784,9 @@ private fun CinemaShowcaseView(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color(0xFF0E121B))
-                .border(0.8.dp, MuseumTheme.GlassBorder, RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(palette.cardRadiusDp.dp))
+                .background(palette.bgElevated)
+                .border(0.8.dp, palette.borderSubtle, RoundedCornerShape(palette.cardRadiusDp.dp))
         ) {
             if (activeCover != null) {
                 GameVideoOrSnapPreview(
@@ -2332,6 +1798,7 @@ private fun CinemaShowcaseView(
                     audioEnabled = previewAudio,
                     playbackActive = videoPlaybackActive,
                     onToggleAudio = onTogglePreviewAudio,
+                    cornerRadius = palette.cardRadiusDp.dp,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -2357,9 +1824,9 @@ private fun CinemaShowcaseView(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 2.dp)) {
                     Button(
                         onClick = { onLaunch(activeRom) },
-                        colors = ButtonDefaults.buttonColors(containerColor = MuseumTheme.AccentViolet),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.ctaBg),
                         modifier = Modifier.height(if (isCompact) 32.dp else 36.dp)
-                    ) { Text("立即游玩", fontSize = if (isCompact) 11.sp else 12.sp, fontWeight = FontWeight.Bold) }
+                    ) { Text("立即游玩", color = palette.onCta, fontSize = if (isCompact) 11.sp else 12.sp, fontWeight = FontWeight.Bold) }
                     OutlinedButton(
                         onClick = { onDetail(activeGame) },
                         modifier = Modifier.height(if (isCompact) 32.dp else 36.dp)
@@ -2381,6 +1848,7 @@ private fun BottomCarouselStrip(
     onSelect: (Int) -> Unit,
     onLaunch: (UserRomEntry) -> Unit
 ) {
+    val palette = LocalLauncherPalette.current
     val rowState = rememberLazyListState()
     LaunchedEffect(selectedIndex) {
         rowState.animateScrollToItem((selectedIndex - if (isCompact) 2 else 3).coerceAtLeast(0))
@@ -2391,8 +1859,8 @@ private fun BottomCarouselStrip(
         horizontalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 10.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0x660A0F1D))
+            .clip(RoundedCornerShape(palette.cardRadiusDp.dp))
+            .background(palette.bgElevated)
             .padding(horizontal = 6.dp, vertical = 4.dp)
             .height(h),
         verticalAlignment = Alignment.CenterVertically
@@ -2404,12 +1872,12 @@ private fun BottomCarouselStrip(
             Box(
                 modifier = Modifier
                     .size(if (isSel) h - 2.dp else h - 10.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(Color(0xFF0E1320))
+                    .clip(RoundedCornerShape(palette.chipRadiusDp.dp))
+                    .background(palette.bgSubtle)
                     .border(
                         if (isSel) 2.dp else 0.8.dp,
-                        if (isSel) MuseumTheme.AccentCyan else MuseumTheme.GlassBorder,
-                        RoundedCornerShape(9.dp)
+                        if (isSel) palette.borderFocus else palette.borderSubtle,
+                        RoundedCornerShape(palette.chipRadiusDp.dp)
                     )
                     .clickable { if (isSel) onLaunch(item.activeRom) else onSelect(idx) }
             ) {
@@ -2419,13 +1887,13 @@ private fun BottomCarouselStrip(
                 if (item.isMultiVersion) {
                     Text(
                         "${item.versionCount}",
-                        color = Color(0xFF0A0D14),
+                        color = palette.onPrimary,
                         fontSize = 8.sp,
                         fontWeight = FontWeight.Black,
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(2.dp)
-                            .background(Color(0xFF38BDF8), RoundedCornerShape(3.dp))
+                            .background(palette.primary, RoundedCornerShape(3.dp))
                             .padding(horizontal = 3.dp)
                     )
                 }
@@ -2438,7 +1906,7 @@ private fun BottomCarouselStrip(
 }
 
 @Composable
-private fun BadgeTag(text: String, color: Color) {
+internal fun BadgeTag(text: String, color: Color) {
     Text(
         text = text,
         color = Color(0xFF0A0D14),

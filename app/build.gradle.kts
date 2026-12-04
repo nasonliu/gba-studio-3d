@@ -21,8 +21,8 @@ android {
         applicationId = "com.gbastudio.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "1.4.1-voxel-museum"
+        versionCode = 8
+        versionName = "1.6.0-refined-museum"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Tune
@@ -75,8 +76,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.gbastudio.app.GbaStudioApp
 import com.gbastudio.app.data.ExternalPackStatus
+import com.gbastudio.app.data.LauncherViewMode
 import com.gbastudio.app.data.StorageAccessHelper
 import com.gbastudio.app.data.TouchOverlayMode
+import com.gbastudio.app.ui.theme.LauncherThemeId
+import com.gbastudio.app.ui.theme.LocalLauncherPalette
+import com.gbastudio.app.ui.theme.paletteFor
 import com.gbastudio.app.engine.ColorCorrectionMode
 import com.gbastudio.app.engine.GbaCoreType
 import com.gbastudio.app.engine.KpaProfileMode
@@ -92,6 +97,7 @@ import java.io.File
 import java.io.FileOutputStream
 
 private enum class SettingsSection(val label: String, val icon: ImageVector) {
+    THEME("界面主题", Icons.Default.Palette),
     STORAGE("存储媒体", Icons.Default.SdStorage),
     DISPLAY("画面滤镜", Icons.Default.Tune),
     CORE("核心增强", Icons.Default.Memory),
@@ -106,6 +112,11 @@ private class SettingsRowController(
 
 @Composable
 fun SettingsDialog(
+    initialSectionIndex: Int = 0,
+    activeTheme: LauncherThemeId = LauncherThemeId.POCKET_STAGE,
+    onSelectTheme: (LauncherThemeId) -> Unit = {},
+    activeViewMode: LauncherViewMode = LauncherViewMode.STAGE_3D,
+    onSelectViewMode: (LauncherViewMode) -> Unit = {},
     packStatus: ExternalPackStatus,
     permissionRevision: Int,
     mergeVersions: Boolean,
@@ -127,10 +138,13 @@ fun SettingsDialog(
     val context = LocalContext.current
     val app = context.applicationContext as GbaStudioApp
     val prefs = app.prefs
+    val palette = LocalLauncherPalette.current
 
     val hasAllFiles = remember(permissionRevision) { StorageAccessHelper.hasAllFilesPermission(context) }
 
-    var activeTab by remember { mutableStateOf(SettingsSection.STORAGE) }
+    var activeTab by remember(initialSectionIndex) {
+        mutableStateOf(SettingsSection.entries.getOrElse(initialSectionIndex) { SettingsSection.THEME })
+    }
     var coreId by remember { mutableStateOf(prefs.defaultCoreId) }
     var shaderId by remember { mutableIntStateOf(prefs.defaultShaderId) }
     var bezelId by remember { mutableIntStateOf(prefs.defaultBezelId) }
@@ -159,6 +173,8 @@ fun SettingsDialog(
     var focusedRowIndex by remember { mutableIntStateOf(0) }
     var focusedSubIndex by remember { mutableIntStateOf(0) }
     val rightListState = rememberLazyListState()
+    val themeRowState = rememberLazyListState()
+    val viewModeRowState = rememberLazyListState()
     val shaderRowState = rememberLazyListState()
     val colorRowState = rememberLazyListState()
     val scalingRowState = rememberLazyListState()
@@ -218,6 +234,56 @@ fun SettingsDialog(
     }
 
     // Build deterministic ordered interactive controllers for the active tab (1:1 with LazyColumn items)
+    val themeRows: List<SettingsRowController> = listOf(
+        // 0: 5 KPA Themes live switcher
+        SettingsRowController(
+            onStep = { d ->
+                val list = LauncherThemeId.entries
+                val curr = list.indexOf(activeTheme).coerceAtLeast(0)
+                onSelectTheme(list[(curr + d + list.size) % list.size])
+            },
+            onConfirm = {
+                val list = LauncherThemeId.entries
+                val curr = list.indexOf(activeTheme).coerceAtLeast(0)
+                onSelectTheme(list[(curr + 1) % list.size])
+            }
+        ),
+        // 1: View mode switcher
+        SettingsRowController(
+            onStep = { d ->
+                val list = LauncherViewMode.entries
+                val curr = list.indexOf(activeViewMode).coerceAtLeast(0)
+                onSelectViewMode(list[(curr + d + list.size) % list.size])
+            },
+            onConfirm = {
+                val list = LauncherViewMode.entries
+                val curr = list.indexOf(activeViewMode).coerceAtLeast(0)
+                onSelectViewMode(list[(curr + 1) % list.size])
+            }
+        ),
+        // 2: KPA 3:2 compact profile mode
+        SettingsRowController(
+            onStep = { d ->
+                val list = KpaProfileMode.entries
+                val curr = list.indexOfFirst { it.id == kpaModeId }.coerceAtLeast(0)
+                val next = list[(curr + d + list.size) % list.size]
+                kpaModeId = next.id
+                prefs.kpaProfileMode = next.id
+                app.refreshDeviceProfile()
+                onKpaProfileChanged()
+            },
+            onConfirm = {
+                val list = KpaProfileMode.entries
+                val curr = list.indexOfFirst { it.id == kpaModeId }.coerceAtLeast(0)
+                val next = list[(curr + 1) % list.size]
+                kpaModeId = next.id
+                prefs.kpaProfileMode = next.id
+                app.refreshDeviceProfile()
+                onKpaProfileChanged()
+            }
+        )
+    )
+
     val storagePermOffset = if (!hasAllFiles) 1 else 0
     val storageRows: List<SettingsRowController> = buildList {
         if (!hasAllFiles) {
@@ -538,6 +604,7 @@ fun SettingsDialog(
     }
 
     val activeRows = when (activeTab) {
+        SettingsSection.THEME -> themeRows
         SettingsSection.STORAGE -> storageRows
         SettingsSection.DISPLAY -> displayRows
         SettingsSection.CORE -> coreRows
@@ -561,6 +628,14 @@ fun SettingsDialog(
         if (focusedRowIndex in activeRows.indices) {
             rightListState.animateScrollToItem(focusedRowIndex)
         }
+    }
+    LaunchedEffect(activeTheme) {
+        val idx = LauncherThemeId.entries.indexOf(activeTheme)
+        if (idx >= 0) themeRowState.animateScrollToItem(idx)
+    }
+    LaunchedEffect(activeViewMode) {
+        val idx = LauncherViewMode.entries.indexOf(activeViewMode)
+        if (idx >= 0) viewModeRowState.animateScrollToItem(idx)
     }
     LaunchedEffect(shaderId) {
         val idx = ShaderCatalog.shaders.indexOfFirst { it.id == shaderId }
@@ -611,9 +686,9 @@ fun SettingsDialog(
                 modifier = Modifier
                     .fillMaxWidth(if (isCompact) 0.96f else 0.88f)
                     .fillMaxHeight(if (isCompact) 0.94f else 0.88f)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xF6090E1B))
-                    .border(1.dp, MuseumTheme.GlassBorderActive.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(palette.cardRadiusDp.dp))
+                    .background(palette.bgDialog)
+                    .border(1.dp, palette.borderFocus.copy(alpha = 0.55f), RoundedCornerShape(palette.cardRadiusDp.dp))
                     .padding(if (isCompact) 12.dp else 18.dp)
                     .onPreviewKeyEvent { kev ->
                         if (capturingDirectAction != null) return@onPreviewKeyEvent false
@@ -692,20 +767,20 @@ fun SettingsDialog(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .size(28.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(MuseumTheme.AccentViolet)
+                                .clip(RoundedCornerShape(palette.chipRadiusDp.dp))
+                                .background(palette.primary)
                         ) {
-                            Icon(activeTab.icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Icon(activeTab.icon, contentDescription = null, tint = palette.onPrimary, modifier = Modifier.size(16.dp))
                         }
                         Text(
                             "系统控制中心 · ${activeTab.label}",
-                            color = Color.White,
+                            color = palette.textPrimary,
                             fontSize = if (isCompact) 14.sp else 17.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "关闭", tint = Color.White)
+                        Icon(Icons.Default.Close, contentDescription = "关闭", tint = palette.textPrimary)
                     }
                 }
 
@@ -719,9 +794,9 @@ fun SettingsDialog(
                         modifier = Modifier
                             .width(if (isCompact) 88.dp else 136.dp)
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MuseumTheme.ObsidianPanel)
-                            .border(0.8.dp, MuseumTheme.GlassBorder, RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(palette.cardRadiusDp.dp))
+                            .background(palette.bgElevated)
+                            .border(0.8.dp, palette.borderSubtle, RoundedCornerShape(palette.cardRadiusDp.dp))
                             .padding(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -732,8 +807,8 @@ fun SettingsDialog(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isSel) MuseumTheme.AccentViolet else Color.Transparent)
+                                    .clip(RoundedCornerShape(palette.chipRadiusDp.dp))
+                                    .background(if (isSel) palette.primary else Color.Transparent)
                                     .clickable {
                                         app.uiSfx.playFocus()
                                         activeTab = sec
@@ -743,12 +818,12 @@ fun SettingsDialog(
                                 Icon(
                                     imageVector = sec.icon,
                                     contentDescription = sec.label,
-                                    tint = if (isSel) Color.White else Color(0xFF94A3B8),
+                                    tint = if (isSel) palette.onPrimary else palette.textMuted,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
                                     text = sec.label,
-                                    color = if (isSel) Color.White else Color(0xFFCBD5E1),
+                                    color = if (isSel) palette.onPrimary else palette.textSecondary,
                                     fontSize = if (isCompact) 10.sp else 12.sp,
                                     fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1
@@ -764,6 +839,82 @@ fun SettingsDialog(
                         verticalArrangement = Arrangement.spacedBy(9.dp)
                     ) {
                         when (activeTab) {
+                            SettingsSection.THEME -> {
+                                // 0: 5 KPA-Native Live UI Themes
+                                item {
+                                    FocusableSettingCard(
+                                        focused = focusedRowIndex == 0,
+                                        accent = palette.primary,
+                                        onFocusTap = { focusedRowIndex = 0 }
+                                    ) {
+                                        CardHeader(Icons.Default.Palette, "KPA 掌机界面主题（←→ / A 即时切换）", palette.primary)
+                                        Text(
+                                            "5 套按 960×640 (3:2) 实机比例打造的界面风格与交互结构，支持无重启实时热切",
+                                            color = palette.textSecondary,
+                                            fontSize = 10.sp
+                                        )
+                                        LazyRow(state = themeRowState, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            items(LauncherThemeId.entries) { tid ->
+                                                ThemePreviewCard(
+                                                    themeId = tid,
+                                                    selected = tid == activeTheme,
+                                                    onClick = {
+                                                        focusedRowIndex = 0
+                                                        onSelectTheme(tid)
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // 1: View Mode switcher
+                                item {
+                                    FocusableSettingCard(
+                                        focused = focusedRowIndex == 1,
+                                        accent = palette.secondaryAccent,
+                                        onFocusTap = { focusedRowIndex = 1 }
+                                    ) {
+                                        CardHeader(Icons.Default.Tune, "藏品陈列视图模式（L2/R2 · ←→ 切换）", palette.secondaryAccent)
+                                        LazyRow(state = viewModeRowState, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            items(LauncherViewMode.entries) { vmItem ->
+                                                SelectChip(vmItem.label, activeViewMode == vmItem) {
+                                                    focusedRowIndex = 1
+                                                    onSelectViewMode(vmItem)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // 2: KPA 3:2 compact profile mode
+                                item {
+                                    FocusableSettingCard(
+                                        focused = focusedRowIndex == 2,
+                                        accent = palette.primary,
+                                        onFocusTap = { focusedRowIndex = 2 }
+                                    ) {
+                                        CardHeader(Icons.Default.Gamepad, "KPA 960×640 (3:2) 屏幕排版模式（←→ 切换）", palette.primary)
+                                        Text(
+                                            "当前设备：${app.deviceProfile.modelSummary}",
+                                            color = palette.textSecondary,
+                                            fontSize = 10.sp
+                                        )
+                                        LazyRow(state = kpaModeRowState, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            items(KpaProfileMode.entries) { m ->
+                                                SelectChip(m.label, kpaModeId == m.id) {
+                                                    focusedRowIndex = 2
+                                                    kpaModeId = m.id
+                                                    prefs.kpaProfileMode = m.id
+                                                    app.refreshDeviceProfile()
+                                                    onKpaProfileChanged()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             SettingsSection.STORAGE -> {
                                 if (!hasAllFiles) {
                                     item {
@@ -784,8 +935,8 @@ fun SettingsDialog(
                                                 ) {
                                                     Icon(Icons.Default.LockOpen, contentDescription = null, tint = Color(0xFFFBBF24), modifier = Modifier.size(20.dp))
                                                     Column {
-                                                        Text("开启权限以直选 TF 卡 / Download 文件夹", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                                        Text("Android 11+ 默认限制系统选框访问 Download，点击或按 A 键授权一次即可", color = Color(0xFF94A3B8), fontSize = 10.sp)
+                                                        Text("开启权限以直选 TF 卡 / Download 文件夹", color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                        Text("Android 11+ 默认限制系统选框访问 Download，点击或按 A 键授权一次即可", color = palette.textMuted, fontSize = 10.sp)
                                                     }
                                                 }
                                                 Button(
@@ -903,7 +1054,7 @@ fun SettingsDialog(
                                                     text = "系统多选(免权限)",
                                                     primary = false,
                                                     subFocused = rowFocused && focusedSubIndex == 3,
-                                                    textColor = Color(0xFF7DD3FC),
+                                                    textColor = palette.primary,
                                                     onClick = { focusedRowIndex = rPack; focusedSubIndex = 3; onPickExtMultiSaf() }
                                                 )
                                             }
@@ -912,7 +1063,7 @@ fun SettingsDialog(
                                                     text = "清除",
                                                     primary = false,
                                                     subFocused = rowFocused && focusedSubIndex == 4,
-                                                    textColor = Color(0xFFFCA5A5),
+                                                    textColor = Color(0xFFEF4444),
                                                     onClick = { focusedRowIndex = rPack; focusedSubIndex = 4; onClearExtPacks() }
                                                 )
                                             }
@@ -925,10 +1076,10 @@ fun SettingsDialog(
                                     val rowFocused = focusedRowIndex == rSingle
                                     FocusableSettingCard(
                                         focused = rowFocused,
-                                        accent = Color(0xFF7DD3FC),
+                                        accent = palette.primary,
                                         onFocusTap = { focusedRowIndex = rSingle }
                                     ) {
-                                        Text("单独指定外置包（←→ 选按钮 · A 确认）", color = Color(0xFF94A3B8), fontSize = 10.sp)
+                                        Text("单独指定外置包（←→ 选按钮 · A 确认）", color = palette.textMuted, fontSize = 10.sp)
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                             item {
                                                 FocusableActionButton(
@@ -973,7 +1124,7 @@ fun SettingsDialog(
                                         )
                                         Text(
                                             "开启后默认按「汉化 > 美版 > 日版 > 欧版 > 改版」优先呈现单张封面；按 X 键可切换任意版本",
-                                            color = Color(0xFF94A3B8),
+                                            color = palette.textMuted,
                                             fontSize = 10.sp
                                         )
                                     }
@@ -993,12 +1144,13 @@ fun SettingsDialog(
                                             items(ShaderCatalog.shaders) { s ->
                                                 val isSel = shaderId == s.id
                                                 val prevBmp = remember(s.id) { ShaderPreviewGenerator.getPreview(s.id) }
+                                                val selShape = RoundedCornerShape(palette.chipRadiusDp.dp)
                                                 Column(
                                                     modifier = Modifier
                                                         .width(122.dp)
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .background(if (isSel) MuseumTheme.AccentViolet else Color(0xFF182238))
-                                                        .border(1.5.dp, if (isSel) Color(0xFFA78BFA) else MuseumTheme.GlassBorder, RoundedCornerShape(10.dp))
+                                                        .clip(selShape)
+                                                        .background(if (isSel) palette.primary else palette.bgSubtle)
+                                                        .border(1.5.dp, if (isSel) palette.borderFocus else palette.borderSubtle, selShape)
                                                         .clickable {
                                                             focusedRowIndex = 0
                                                             shaderId = s.id
@@ -1015,7 +1167,7 @@ fun SettingsDialog(
                                                     )
                                                     Text(
                                                         s.name,
-                                                        color = Color.White,
+                                                        color = if (isSel) palette.onPrimary else palette.textPrimary,
                                                         fontSize = 11.sp,
                                                         fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
                                                         maxLines = 1,
@@ -1034,7 +1186,7 @@ fun SettingsDialog(
                                         accent = MuseumTheme.AccentCyan,
                                         onFocusTap = { focusedRowIndex = 1 }
                                     ) {
-                                        Text("GBA 色彩还原矩阵（←→ 切换）", color = Color(0xFFCBD5E1), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("GBA 色彩还原矩阵（←→ 切换）", color = palette.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                         LazyRow(state = colorRowState, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             items(ColorCorrectionMode.entries) { c ->
                                                 SelectChip(c.label, colorCorr == c.id) {
@@ -1051,10 +1203,10 @@ fun SettingsDialog(
                                 item {
                                     FocusableSettingCard(
                                         focused = focusedRowIndex == 2,
-                                        accent = MuseumTheme.AccentCyan,
+                                        accent = palette.primary,
                                         onFocusTap = { focusedRowIndex = 2 }
                                     ) {
-                                        Text("LCD 残影混合（←→ 调节）: ${(interframe * 100).toInt()}%", color = Color(0xFFCBD5E1), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("LCD 残影混合（←→ 调节）: ${(interframe * 100).toInt()}%", color = palette.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                         Slider(
                                             value = interframe,
                                             onValueChange = {
@@ -1071,10 +1223,10 @@ fun SettingsDialog(
                                 item {
                                     FocusableSettingCard(
                                         focused = focusedRowIndex == 3,
-                                        accent = MuseumTheme.AccentViolet,
+                                        accent = palette.primary,
                                         onFocusTap = { focusedRowIndex = 3 }
                                     ) {
-                                        CardHeader(Icons.Default.Tune, "点对点缩放比例（←→ 切换）", MuseumTheme.AccentViolet)
+                                        CardHeader(Icons.Default.Tune, "点对点缩放比例（←→ 切换）", palette.primary)
                                         LazyRow(state = scalingRowState, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             items(ScalingMode.entries) { mode ->
                                                 SelectChip(mode.label, scalingId == mode.id) {
@@ -1091,10 +1243,10 @@ fun SettingsDialog(
                                 item {
                                     FocusableSettingCard(
                                         focused = focusedRowIndex == 4,
-                                        accent = MuseumTheme.AccentViolet,
+                                        accent = palette.primary,
                                         onFocusTap = { focusedRowIndex = 4 }
                                     ) {
-                                        Text("边缘遮罩边框（←→ 切换）", color = Color(0xFFCBD5E1), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("边缘遮罩边框（←→ 切换）", color = palette.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                         LazyRow(state = bezelRowState, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             items(ShaderCatalog.bezels) { b ->
                                                 SelectChip(b.name, bezelId == b.id) {
@@ -1111,7 +1263,7 @@ fun SettingsDialog(
                                 item {
                                     FocusableSettingCard(
                                         focused = focusedRowIndex == 5,
-                                        accent = MuseumTheme.AccentViolet,
+                                        accent = palette.primary,
                                         onFocusTap = { focusedRowIndex = 5 }
                                     ) {
                                         Row(
@@ -1119,9 +1271,9 @@ fun SettingsDialog(
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text("导入自定义 PNG 边框图", color = Color.White, fontSize = 11.sp)
+                                            Text("导入自定义 PNG 边框图", color = palette.textPrimary, fontSize = 11.sp)
                                             OutlinedButton(onClick = { focusedRowIndex = 5; customBezelPicker.launch(arrayOf("image/png", "image/webp")) }) {
-                                                Text("选择图片 (A)", fontSize = 11.sp, color = Color(0xFF7DD3FC))
+                                                Text("选择图片 (A)", fontSize = 11.sp, color = palette.primary)
                                             }
                                         }
                                     }
@@ -1195,8 +1347,8 @@ fun SettingsDialog(
 
                                 // 7: Run-Ahead
                                 item {
-                                    FocusableSettingCard(focused = focusedRowIndex == 7, accent = MuseumTheme.AccentViolet, onFocusTap = { focusedRowIndex = 7 }) {
-                                        Text("Run-Ahead 降延迟（无爆音音频检查点 · ←→ 切换）", color = Color(0xFFCBD5E1), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    FocusableSettingCard(focused = focusedRowIndex == 7, accent = palette.primary, onFocusTap = { focusedRowIndex = 7 }) {
+                                        Text("Run-Ahead 降延迟（无爆音音频检查点 · ←→ 切换）", color = palette.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             items(listOf(0 to "关闭", 1 to "1 帧 (推荐)", 2 to "2 帧")) { (f, lbl) ->
                                                 SelectChip(lbl, runAhead == f) {
@@ -1216,17 +1368,17 @@ fun SettingsDialog(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             val s = if (rtcOffset > 0) "+$rtcOffset" else "$rtcOffset"
-                                            Text("卡带 RTC 偏移：${s}h（←→ ±1h · X 归零）", color = Color(0xFFCBD5E1), fontSize = 11.sp)
+                                            Text("卡带 RTC 偏移：${s}h（←→ ±1h · X 归零）", color = palette.textSecondary, fontSize = 11.sp)
                                             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                                 OutlinedButton(onClick = {
                                                     focusedRowIndex = 8; rtcOffset = (rtcOffset - 1).coerceIn(-12, 12); prefs.rtcOffsetHours = rtcOffset
-                                                }, modifier = Modifier.height(28.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Text("-1h", fontSize = 10.sp) }
+                                                }, modifier = Modifier.height(28.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Text("-1h", fontSize = 10.sp, color = palette.textPrimary) }
                                                 OutlinedButton(onClick = {
                                                     focusedRowIndex = 8; rtcOffset = 0; prefs.rtcOffsetHours = 0
-                                                }, modifier = Modifier.height(28.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Text("归零", fontSize = 10.sp) }
+                                                }, modifier = Modifier.height(28.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Text("归零", fontSize = 10.sp, color = palette.textPrimary) }
                                                 OutlinedButton(onClick = {
                                                     focusedRowIndex = 8; rtcOffset = (rtcOffset + 1).coerceIn(-12, 12); prefs.rtcOffsetHours = rtcOffset
-                                                }, modifier = Modifier.height(28.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Text("+1h", fontSize = 10.sp) }
+                                                }, modifier = Modifier.height(28.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Text("+1h", fontSize = 10.sp, color = palette.textPrimary) }
                                             }
                                         }
                                     }
@@ -1235,7 +1387,7 @@ fun SettingsDialog(
                                 // 9: Solar Sensor
                                 item {
                                     FocusableSettingCard(focused = focusedRowIndex == 9, onFocusTap = { focusedRowIndex = 9 }) {
-                                        Text("太阳能传感器亮度 (我们的太阳 · ←→ 调节): $solarLevel / 10", color = Color(0xFFCBD5E1), fontSize = 11.sp)
+                                        Text("太阳能传感器亮度 (我们的太阳 · ←→ 调节): $solarLevel / 10", color = palette.textSecondary, fontSize = 11.sp)
                                         Slider(
                                             value = solarLevel.toFloat(),
                                             onValueChange = {
@@ -1253,9 +1405,9 @@ fun SettingsDialog(
                             SettingsSection.CONTROLS -> {
                                 // 0: KPA profile mode
                                 item {
-                                    FocusableSettingCard(focused = focusedRowIndex == 0, accent = MuseumTheme.AccentViolet, onFocusTap = { focusedRowIndex = 0 }) {
-                                        CardHeader(Icons.Default.Gamepad, "KONKR Pocket Advance (攻氪 KPA · ←→ 切换)", Color(0xFFA78BFA))
-                                        Text("当前识别设备：${app.deviceProfile.modelSummary}", color = Color(0xFF7DD3FC), fontSize = 11.sp)
+                                    FocusableSettingCard(focused = focusedRowIndex == 0, accent = palette.primary, onFocusTap = { focusedRowIndex = 0 }) {
+                                        CardHeader(Icons.Default.Gamepad, "KONKR Pocket Advance (攻氪 KPA · ←→ 切换)", palette.primary)
+                                        Text("当前识别设备：${app.deviceProfile.modelSummary}", color = palette.secondaryAccent, fontSize = 11.sp)
                                         LazyRow(state = kpaModeRowState, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             items(KpaProfileMode.entries) { m ->
                                                 SelectChip(m.label, kpaModeId == m.id) {
@@ -1272,13 +1424,13 @@ fun SettingsDialog(
 
                                 // 1: Apply golden config
                                 item {
-                                    FocusableSettingCard(focused = focusedRowIndex == 1, accent = MuseumTheme.AccentViolet, onFocusTap = { focusedRowIndex = 1 }) {
+                                    FocusableSettingCard(focused = focusedRowIndex == 1, accent = palette.ctaBg, onFocusTap = { focusedRowIndex = 1 }) {
                                         Button(
                                             onClick = { focusedRowIndex = 1; applyKpaGolden() },
-                                            colors = ButtonDefaults.buttonColors(containerColor = MuseumTheme.AccentViolet),
+                                            colors = ButtonDefaults.buttonColors(containerColor = palette.ctaBg),
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
-                                            Text("一键应用 KPA 黄金配置 (4× 黄金点阵 · 隐触控) (A)", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                            Text("一键应用 KPA 黄金配置 (4× 黄金点阵 · 隐触控) (A)", color = palette.onCta, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -1311,7 +1463,7 @@ fun SettingsDialog(
                                 // 5: Touch overlay
                                 item {
                                     FocusableSettingCard(focused = focusedRowIndex == 5, onFocusTap = { focusedRowIndex = 5 }) {
-                                        Text("虚拟触屏按键显示策略（←→ 切换）", color = Color(0xFFCBD5E1), fontSize = 11.sp)
+                                        Text("虚拟触屏按键显示策略（←→ 切换）", color = palette.textSecondary, fontSize = 11.sp)
                                         LazyRow(state = touchRowState, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             items(TouchOverlayMode.entries) { m ->
                                                 SelectChip(m.label, touchMode == m.id) {
@@ -1331,7 +1483,7 @@ fun SettingsDialog(
                                         val cur = prefs.getDirectHotkeyBinding(action.key, HotkeyManager.defaultKpaDirectBindings()[action].orEmpty())
                                         FocusableSettingCard(
                                             focused = focusedRowIndex == rIdx,
-                                            accent = MuseumTheme.AccentCyan,
+                                            accent = palette.primary,
                                             onFocusTap = { focusedRowIndex = rIdx }
                                         ) {
                                             Row(
@@ -1339,7 +1491,7 @@ fun SettingsDialog(
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Text("直达热键 · ${action.label}（A 改绑 · X 清除）", color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                                Text("直达热键 · ${action.label}（A 改绑 · X 清除）", color = palette.textPrimary, fontSize = 11.sp, modifier = Modifier.weight(1f))
                                                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                                     OutlinedButton(
                                                         onClick = { focusedRowIndex = rIdx; capturingDirectAction = action },
@@ -1349,7 +1501,7 @@ fun SettingsDialog(
                                                         Text(
                                                             if (cur.isBlank()) "未绑" else GamepadMapper.formatTokenDisplay(cur),
                                                             fontSize = 10.sp,
-                                                            color = Color(0xFFA7F3D0)
+                                                            color = palette.primary
                                                         )
                                                     }
                                                     if (cur.isNotBlank()) {
@@ -1361,7 +1513,7 @@ fun SettingsDialog(
                                                             },
                                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                                             modifier = Modifier.height(28.dp)
-                                                        ) { Text("清除", fontSize = 10.sp, color = Color(0xFFFCA5A5)) }
+                                                        ) { Text("清除", fontSize = 10.sp, color = Color(0xFFEF4444)) }
                                                     }
                                                 }
                                             }
@@ -1372,7 +1524,7 @@ fun SettingsDialog(
                                 // 12: Modifier key
                                 item {
                                     FocusableSettingCard(focused = focusedRowIndex == 12, onFocusTap = { focusedRowIndex = 12 }) {
-                                        Text("组合键修饰键（←→ 切换）", color = Color(0xFFCBD5E1), fontSize = 11.sp)
+                                        Text("组合键修饰键（←→ 切换）", color = palette.textSecondary, fontSize = 11.sp)
                                         LazyRow(state = modKeyRowState, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             items(modChoices) { mod ->
                                                 SelectChip(mod, modifierKey == mod) {
@@ -1396,7 +1548,7 @@ fun SettingsDialog(
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Text("组合键 · ${action.label}（A / ←→ 切换）", color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                                Text("组合键 · ${action.label}（A / ←→ 切换）", color = palette.textPrimary, fontSize = 11.sp, modifier = Modifier.weight(1f))
                                                 OutlinedButton(
                                                     onClick = {
                                                         focusedRowIndex = rIdx
@@ -1407,7 +1559,7 @@ fun SettingsDialog(
                                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                                     modifier = Modifier.height(28.dp)
                                                 ) {
-                                                    Text("$modifierKey + $cur", fontSize = 10.sp, color = Color(0xFF7DD3FC))
+                                                    Text("$modifierKey + $cur", fontSize = 10.sp, color = palette.primary)
                                                 }
                                             }
                                         }
@@ -1442,9 +1594,9 @@ fun SettingsDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF0F172A))
-                    .border(1.5.dp, MuseumTheme.AccentCyan, RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(palette.cardRadiusDp.dp))
+                    .background(palette.bgDialog)
+                    .border(1.5.dp, palette.borderFocus, RoundedCornerShape(palette.cardRadiusDp.dp))
                     .padding(20.dp)
                     .onPreviewKeyEvent { kev ->
                         if (kev.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
@@ -1469,22 +1621,178 @@ fun SettingsDialog(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("请按下机身实体按键", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Text("目标动作：${targetAction.label}\n支持直接按下 LC / RC / L2 / R2 按键", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                Text("请按下机身实体按键", color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text("目标动作：${targetAction.label}\n支持直接按下 LC / RC / L2 / R2 按键", color = palette.textSecondary, fontSize = 12.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("LC", "RC", "L2", "R2").forEach { quickTok ->
                         OutlinedButton(onClick = {
                             prefs.setDirectHotkeyBinding(targetAction.key, quickTok)
                             capturingDirectAction = null
                             refreshKey++
-                        }) { Text(quickTok, fontSize = 11.sp, color = Color(0xFF7DD3FC)) }
+                        }) { Text(quickTok, fontSize = 11.sp, color = palette.primary) }
                     }
                 }
                 OutlinedButton(onClick = { capturingDirectAction = null }) {
-                    Text("取消", color = Color.White)
+                    Text("取消", color = palette.textPrimary)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ThemePreviewCard(
+    themeId: LauncherThemeId,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val hostPalette = LocalLauncherPalette.current
+    val preview = remember(themeId) { paletteFor(themeId) }
+    val cardShape = RoundedCornerShape(hostPalette.cardRadiusDp.dp)
+
+    Column(
+        modifier = Modifier
+            .width(142.dp)
+            .clip(cardShape)
+            .background(if (selected) hostPalette.primary.copy(alpha = 0.16f) else hostPalette.bgSubtle)
+            .border(
+                width = if (selected) 2.dp else 1.dp,
+                color = if (selected) hostPalette.borderFocus else hostPalette.borderSubtle,
+                shape = cardShape
+            )
+            .clickable(onClick = onClick)
+            .padding(7.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        // Miniature 3:2 wireframe reflecting each theme's real KPA topology & colors
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(62.dp)
+                .clip(RoundedCornerShape(preview.cardRadiusDp.coerceIn(3, 10).dp))
+                .background(preview.bgCanvas)
+                .border(0.8.dp, preview.borderSubtle, RoundedCornerShape(preview.cardRadiusDp.coerceIn(3, 10).dp))
+                .padding(4.dp)
+        ) {
+            when (themeId) {
+                LauncherThemeId.POCKET_STAGE -> {
+                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
+                        Box(Modifier.fillMaxWidth().height(7.dp).background(preview.primary.copy(alpha = 0.7f), RoundedCornerShape(3.dp)))
+                        Row(Modifier.fillMaxWidth().weight(1f).padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(Modifier.weight(0.45f).fillMaxHeight().background(preview.primary.copy(alpha = 0.28f), RoundedCornerShape(4.dp)))
+                            Column(Modifier.weight(0.55f).fillMaxHeight(), verticalArrangement = Arrangement.Center) {
+                                Box(Modifier.fillMaxWidth().height(7.dp).background(preview.textPrimary.copy(alpha = 0.85f), RoundedCornerShape(2.dp)))
+                                Spacer(Modifier.height(3.dp))
+                                Box(Modifier.fillMaxWidth(0.7f).height(9.dp).background(preview.ctaBg, RoundedCornerShape(4.dp)))
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            repeat(5) { idx ->
+                                Box(
+                                    Modifier
+                                        .weight(1f)
+                                        .height(10.dp)
+                                        .background(if (idx == 2) preview.borderFocus else preview.bgElevated, RoundedCornerShape(2.dp))
+                                )
+                            }
+                        }
+                    }
+                }
+                LauncherThemeId.KYOTO_GALLERY -> {
+                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(preview.borderSubtle))
+                        Row(Modifier.weight(1f).fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(Modifier.weight(0.46f).fillMaxHeight().background(preview.bgElevated, RoundedCornerShape(2.dp)))
+                            Box(Modifier.width(1.dp).fillMaxHeight().background(preview.borderSubtle))
+                            Column(Modifier.weight(0.54f).fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween) {
+                                Box(Modifier.fillMaxWidth().height(6.dp).background(preview.textPrimary, RoundedCornerShape(1.dp)))
+                                Box(Modifier.weight(1f).fillMaxWidth().padding(vertical = 2.dp).background(preview.bgElevated, RoundedCornerShape(2.dp)))
+                                Box(Modifier.fillMaxWidth(0.65f).height(7.dp).background(preview.ctaBg, RoundedCornerShape(2.dp)))
+                            }
+                        }
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(preview.borderSubtle))
+                    }
+                }
+                LauncherThemeId.POCKET_CAROUSEL -> {
+                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
+                        Row(
+                            Modifier.weight(1f).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(Modifier.size(18.dp).background(preview.bgElevated, RoundedCornerShape(3.dp)))
+                            Box(
+                                Modifier
+                                    .size(30.dp)
+                                    .background(preview.bgElevated, RoundedCornerShape(4.dp))
+                                    .border(1.5.dp, preview.borderFocus, RoundedCornerShape(4.dp))
+                            )
+                            Box(Modifier.size(18.dp).background(preview.bgElevated, RoundedCornerShape(3.dp)))
+                        }
+                        Row(Modifier.fillMaxWidth().height(12.dp).background(preview.bgElevated, RoundedCornerShape(3.dp)).padding(2.dp), horizontalArrangement = Arrangement.End) {
+                            Box(Modifier.width(24.dp).fillMaxHeight().background(preview.ctaBg, RoundedCornerShape(4.dp)))
+                        }
+                    }
+                }
+                LauncherThemeId.MINI_DECK -> {
+                    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(Modifier.width(14.dp).fillMaxHeight().background(preview.bgElevated).padding(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Box(Modifier.fillMaxWidth().height(7.dp).background(preview.bgSubtle))
+                            Box(Modifier.fillMaxWidth().height(10.dp).background(preview.primary))
+                            Box(Modifier.fillMaxWidth().height(7.dp).background(preview.bgSubtle))
+                        }
+                        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Box(Modifier.weight(1f).fillMaxHeight().background(Color(0xFF0E1014)).border(0.6.dp, preview.borderSubtle))
+                                Box(Modifier.weight(1f).fillMaxHeight().background(preview.bgElevated).border(0.6.dp, preview.borderSubtle))
+                            }
+                            Box(Modifier.fillMaxWidth().height(9.dp).background(preview.ctaBg))
+                        }
+                    }
+                }
+                LauncherThemeId.GBA_OS_LIST -> {
+                    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(Modifier.weight(0.46f).fillMaxHeight().background(preview.bgElevated).padding(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Box(Modifier.fillMaxWidth().height(5.dp).background(preview.bgSubtle))
+                            Box(Modifier.fillMaxWidth().height(7.dp).background(preview.primary))
+                            Box(Modifier.fillMaxWidth().height(5.dp).background(preview.bgSubtle))
+                            Box(Modifier.fillMaxWidth().height(5.dp).background(preview.bgSubtle))
+                        }
+                        Column(Modifier.weight(0.54f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Box(Modifier.weight(1f).fillMaxWidth().background(preview.bgElevated).border(0.8.dp, preview.borderSubtle))
+                            Box(Modifier.fillMaxWidth().height(9.dp).background(preview.ctaBg))
+                        }
+                    }
+                }
+            }
+
+            Text(
+                if (themeId.isLight) "浅色" else "深色",
+                color = preview.textPrimary,
+                fontSize = 8.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .background(preview.bgElevated.copy(alpha = 0.9f), RoundedCornerShape(3.dp))
+                    .padding(horizontal = 3.dp, vertical = 1.dp)
+            )
+        }
+
+        Text(
+            text = themeId.displayName,
+            color = hostPalette.textPrimary,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.Black else FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = themeId.tagline,
+            color = hostPalette.textMuted,
+            fontSize = 9.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1495,15 +1803,17 @@ private fun FocusableSettingCard(
     onFocusTap: () -> Unit,
     content: @Composable () -> Unit
 ) {
+    val palette = LocalLauncherPalette.current
+    val shape = RoundedCornerShape(palette.cardRadiusDp.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (focused) MuseumTheme.AccentCyan.copy(alpha = 0.11f) else MuseumTheme.ObsidianCard)
+            .clip(shape)
+            .background(if (focused) palette.primary.copy(alpha = 0.14f) else palette.bgElevated)
             .border(
                 if (focused) 1.8.dp else 0.8.dp,
-                if (focused) MuseumTheme.AccentCyan else accent.copy(alpha = 0.22f),
-                RoundedCornerShape(14.dp)
+                if (focused) palette.borderFocus else palette.borderSubtle,
+                shape
             )
             .clickable(onClick = onFocusTap)
             .padding(11.dp),
@@ -1515,7 +1825,7 @@ private fun FocusableSettingCard(
                     .width(3.dp)
                     .height(22.dp)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(MuseumTheme.AccentCyan)
+                    .background(palette.borderFocus)
                     .align(Alignment.CenterVertically)
             )
         }
@@ -1534,47 +1844,53 @@ private fun FocusableActionButton(
     primary: Boolean,
     subFocused: Boolean,
     icon: ImageVector? = null,
-    textColor: Color = Color.White,
+    textColor: Color? = null,
     onClick: () -> Unit
 ) {
-    val borderColor = if (subFocused) MuseumTheme.AccentCyan else MuseumTheme.GlassBorder
+    val palette = LocalLauncherPalette.current
+    val borderColor = if (subFocused) palette.borderFocus else palette.borderSubtle
     if (primary) {
         Button(
             onClick = onClick,
-            colors = ButtonDefaults.buttonColors(containerColor = MuseumTheme.AccentViolet),
-            border = if (subFocused) BorderStroke(1.8.dp, MuseumTheme.AccentCyan) else null,
+            colors = ButtonDefaults.buttonColors(containerColor = palette.ctaBg),
+            border = if (subFocused) BorderStroke(1.8.dp, palette.borderFocus) else null,
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
             modifier = Modifier.height(32.dp)
         ) {
             if (icon != null) {
-                Icon(icon, contentDescription = null, modifier = Modifier.size(14.dp))
+                Icon(icon, contentDescription = null, tint = palette.onCta, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
             }
-            Text(text, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            Text(text, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.onCta)
         }
     } else {
+        val resolvedTextColor = textColor ?: palette.textPrimary
         OutlinedButton(
             onClick = onClick,
             border = BorderStroke(if (subFocused) 1.8.dp else 0.8.dp, borderColor),
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
             modifier = Modifier
                 .height(32.dp)
-                .then(if (subFocused) Modifier.background(Color(0x2838BDF8), RoundedCornerShape(20.dp)) else Modifier)
+                .then(
+                    if (subFocused) Modifier.background(palette.primary.copy(alpha = 0.18f), RoundedCornerShape(20.dp))
+                    else Modifier
+                )
         ) {
             if (icon != null) {
-                Icon(icon, contentDescription = null, modifier = Modifier.size(14.dp), tint = textColor)
+                Icon(icon, contentDescription = null, modifier = Modifier.size(14.dp), tint = resolvedTextColor)
                 Spacer(Modifier.width(4.dp))
             }
-            Text(text, fontSize = 11.sp, color = if (subFocused) Color.White else textColor)
+            Text(text, fontSize = 11.sp, color = resolvedTextColor)
         }
     }
 }
 
 @Composable
 private fun CardHeader(icon: ImageVector, title: String, tint: Color) {
+    val palette = LocalLauncherPalette.current
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
-        Text(title, color = tint, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text(title, color = if (tint == MuseumTheme.AccentCyan || tint == MuseumTheme.AccentViolet) palette.primary else tint, fontSize = 12.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -1585,18 +1901,20 @@ private fun MountStatusTile(
     active: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val palette = LocalLauncherPalette.current
+    val shape = RoundedCornerShape(palette.chipRadiusDp.dp)
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (active) Color(0x2210B981) else Color(0x18FFFFFF))
-            .border(0.8.dp, if (active) Color(0x5534D399) else MuseumTheme.GlassBorder, RoundedCornerShape(10.dp))
+            .clip(shape)
+            .background(if (active) Color(0x2210B981) else palette.bgSubtle)
+            .border(0.8.dp, if (active) Color(0x8810B981) else palette.borderSubtle, shape)
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Text(title, color = Color(0xFF94A3B8), fontSize = 10.sp)
+        Text(title, color = palette.textMuted, fontSize = 10.sp)
         Text(
             value,
-            color = if (active) Color(0xFFA7F3D0) else Color(0xFFE2E8F0),
+            color = if (active) palette.primary else palette.textPrimary,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
@@ -1607,12 +1925,13 @@ private fun MountStatusTile(
 
 @Composable
 private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    val palette = LocalLauncherPalette.current
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f))
+        Text(label, color = palette.textPrimary, fontSize = 11.sp, modifier = Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

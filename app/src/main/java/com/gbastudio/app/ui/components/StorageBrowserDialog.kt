@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.gbastudio.app.data.StorageAccessHelper
+import com.gbastudio.app.ui.theme.LocalLauncherPalette
 import java.io.File
 
 enum class StorageBrowseMode(val title: String) {
@@ -112,6 +113,8 @@ fun StorageBrowserDialog(
         dirs + files
     }
 
+    val palette = LocalLauncherPalette.current
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -122,9 +125,9 @@ fun StorageBrowserDialog(
                 modifier = Modifier
                     .fillMaxWidth(if (isCompact) 0.96f else 0.86f)
                     .fillMaxHeight(if (isCompact) 0.94f else 0.86f)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xF50B101D))
-                    .border(1.dp, Color(0x4438BDF8), RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(palette.cardRadiusDp.dp))
+                    .background(palette.bgDialog)
+                    .border(1.dp, palette.borderFocus.copy(alpha = 0.55f), RoundedCornerShape(palette.cardRadiusDp.dp))
                     .padding(if (isCompact) 12.dp else 18.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -135,11 +138,11 @@ fun StorageBrowserDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.SdStorage, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(20.dp))
-                        Text(mode.title, color = Color.White, fontSize = if (isCompact) 14.sp else 17.sp, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Default.SdStorage, contentDescription = null, tint = palette.primary, modifier = Modifier.size(20.dp))
+                        Text(mode.title, color = palette.textPrimary, fontSize = if (isCompact) 14.sp else 17.sp, fontWeight = FontWeight.Bold)
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "关闭", tint = Color.White)
+                        Icon(Icons.Default.Close, contentDescription = "关闭", tint = palette.textPrimary)
                     }
                 }
 
@@ -148,15 +151,15 @@ fun StorageBrowserDialog(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0x33F59E0B))
-                            .border(1.dp, Color(0x77FBBF24), RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(palette.chipRadiusDp.dp))
+                            .background(Color(0x28F59E0B))
+                            .border(1.dp, Color(0x88F59E0B), RoundedCornerShape(palette.chipRadiusDp.dp))
                             .padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             "Android 隐私限制说明：系统自带选框会禁止直接选 Download 文件夹；开启“全部文件权限”即可直读内部存储与 TF 卡 Download！",
-                            color = Color(0xFFFEF3C7),
+                            color = palette.textPrimary,
                             fontSize = 11.sp
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -181,7 +184,7 @@ fun StorageBrowserDialog(
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                     modifier = Modifier.height(30.dp)
                                 ) {
-                                    Text("免权限系统多选文件", color = Color(0xFF7DD3FC), fontSize = 11.sp)
+                                    Text("免权限系统多选文件", color = palette.primary, fontSize = 11.sp)
                                 }
                             } else {
                                 OutlinedButton(
@@ -192,7 +195,7 @@ fun StorageBrowserDialog(
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                     modifier = Modifier.height(30.dp)
                                 ) {
-                                    Text("系统目录选择", color = Color(0xFF7DD3FC), fontSize = 11.sp)
+                                    Text("系统目录选择", color = palette.primary, fontSize = 11.sp)
                                 }
                             }
                         }
@@ -226,8 +229,8 @@ fun StorageBrowserDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF141C2E))
+                        .clip(RoundedCornerShape(palette.chipRadiusDp.dp))
+                        .background(palette.bgElevated)
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -235,18 +238,18 @@ fun StorageBrowserDialog(
                     val parent = currentDir.parentFile
                     val canGoUp = parent != null && parent.canRead() && currentDir.absolutePath != "/storage"
                     OutlinedButton(
-                        onClick = { if (canGoUp && parent != null) currentDir = parent },
+                        onClick = { parent?.let { currentDir = it } },
                         enabled = canGoUp,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         modifier = Modifier.height(26.dp)
                     ) {
-                        Icon(Icons.Default.ArrowUpward, contentDescription = "上一级", modifier = Modifier.size(13.dp))
+                        Icon(Icons.Default.ArrowUpward, contentDescription = "上一级", tint = palette.textPrimary, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(3.dp))
-                        Text("上级", fontSize = 10.sp)
+                        Text("上级", color = palette.textPrimary, fontSize = 10.sp)
                     }
                     Text(
                         text = currentDir.absolutePath,
-                        color = Color(0xFF7DD3FC),
+                        color = palette.primary,
                         fontSize = 11.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -259,15 +262,15 @@ fun StorageBrowserDialog(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0x880D1322))
-                        .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(palette.cardRadiusDp.dp))
+                        .background(palette.bgElevated)
+                        .border(1.dp, palette.borderSubtle, RoundedCornerShape(palette.cardRadiusDp.dp))
                 ) {
                     if (entries.isEmpty()) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(
                                 text = if (hasAllFiles) "该目录下暂无子文件夹或目标文件" else "无权限读取该目录内容，请点击上方开启全部文件权限",
-                                color = Color(0xFF94A3B8),
+                                color = palette.textMuted,
                                 fontSize = 12.sp
                             )
                         }
@@ -289,16 +292,16 @@ fun StorageBrowserDialog(
                                     else -> Icons.AutoMirrored.Filled.InsertDriveFile
                                 }
                                 val tint = when {
-                                    f.isDirectory -> Color(0xFFFBBF24)
-                                    lower.endsWith(".gba") || lower.endsWith(".zip") -> Color(0xFF38BDF8)
-                                    lower.endsWith(".apk") -> Color(0xFF34D399)
-                                    else -> Color(0xFFA78BFA)
+                                    f.isDirectory -> Color(0xFFD97706)
+                                    lower.endsWith(".gba") || lower.endsWith(".zip") -> palette.primary
+                                    lower.endsWith(".apk") -> Color(0xFF059669)
+                                    else -> palette.secondaryAccent
                                 }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(Color(0x44162036))
+                                        .clip(RoundedCornerShape(palette.chipRadiusDp.dp))
+                                        .background(palette.bgSubtle)
                                         .clickable {
                                             if (f.isDirectory) {
                                                 currentDir = f
@@ -314,7 +317,7 @@ fun StorageBrowserDialog(
                                     Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
                                     Text(
                                         text = f.name,
-                                        color = Color.White,
+                                        color = palette.textPrimary,
                                         fontSize = 12.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -323,11 +326,11 @@ fun StorageBrowserDialog(
                                     if (!f.isDirectory) {
                                         Text(
                                             text = StorageAccessHelper.formatSize(f.length()),
-                                            color = Color(0xFF94A3B8),
+                                            color = palette.textMuted,
                                             fontSize = 10.sp
                                         )
                                     } else {
-                                        Text("进入 ›", color = Color(0xFF64748B), fontSize = 10.sp)
+                                        Text("进入 ›", color = palette.textMuted, fontSize = 10.sp)
                                     }
                                 }
                             }
@@ -346,20 +349,20 @@ fun StorageBrowserDialog(
                             onDismiss()
                             onOpenSystemSafMultiFile()
                         }) {
-                            Text("系统多选文件", fontSize = 11.sp, color = Color(0xFF7DD3FC))
+                            Text("系统多选文件", fontSize = 11.sp, color = palette.primary)
                         }
                     } else {
                         OutlinedButton(onClick = {
                             onDismiss()
                             onOpenSystemSafTree()
                         }) {
-                            Text("系统选择目录", fontSize = 11.sp, color = Color(0xFF7DD3FC))
+                            Text("系统选择目录", fontSize = 11.sp, color = palette.primary)
                         }
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = onDismiss) {
-                            Text("取消", fontSize = 12.sp, color = Color.White)
+                            Text("取消", fontSize = 12.sp, color = palette.textPrimary)
                         }
                         if (mode != StorageBrowseMode.PICK_PACK_FILE) {
                             Button(
@@ -367,9 +370,9 @@ fun StorageBrowserDialog(
                                     onSelectDirectory(currentDir)
                                     onDismiss()
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C4DFF))
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.ctaBg)
                             ) {
-                                Text("选定当前文件夹", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text("选定当前文件夹", color = palette.onCta, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -386,24 +389,25 @@ private fun VolumeChip(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val palette = LocalLauncherPalette.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) Color(0xFF38BDF8) else Color(0x28FFFFFF))
+            .clip(RoundedCornerShape(palette.buttonRadiusDp.dp))
+            .background(if (selected) palette.primary else palette.bgSubtle)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 5.dp)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (selected) Color(0xFF04141D) else Color(0xFF7DD3FC),
+            tint = if (selected) palette.onPrimary else palette.primary,
             modifier = Modifier.size(14.dp)
         )
         Text(
             text = label,
-            color = if (selected) Color(0xFF04141D) else Color.White,
+            color = if (selected) palette.onPrimary else palette.textPrimary,
             fontSize = 11.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
         )

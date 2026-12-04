@@ -21,6 +21,7 @@ import com.gbastudio.app.data.RomArtworkBundle
 import com.gbastudio.app.data.SeriesCatalog
 import com.gbastudio.app.data.StudioInfo
 import com.gbastudio.app.data.UserRomEntry
+import com.gbastudio.app.ui.theme.LauncherThemeId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -91,6 +92,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     val hallSelectedIndex = MutableStateFlow(0)
     val searchQuery = MutableStateFlow("")
     val viewMode = MutableStateFlow(LauncherViewMode.fromId(app.prefs.launcherViewMode))
+    val launcherTheme = MutableStateFlow(LauncherThemeId.fromId(app.prefs.launcherThemeId))
     val selectedIndex = MutableStateFlow(0)
     val scanState = MutableStateFlow(ScanProgressState())
     val statusToast = MutableStateFlow<String?>(null)
@@ -227,7 +229,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     accentArgb = accent,
                     voxelKey = voxelKey,
                     pixelSubtitle = sub,
-                    previewGames = list.sortedByDescending { it.famitsuAward?.score ?: 0 }.take(3),
+                    previewGames = list.sortedByDescending { hallPreviewScore(it, series) }.take(4),
                     seriesName = series
                 )
             }
@@ -250,7 +252,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 accentArgb = era.accentArgb,
                 voxelKey = voxelKey,
                 pixelSubtitle = era.yearKey,
-                previewGames = list.sortedByDescending { it.famitsuAward?.score ?: 0 }.take(3),
+                previewGames = list.sortedByDescending { hallPreviewScore(it) }.take(4),
                 yearKey = era.yearKey
             )
         }
@@ -269,7 +271,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 accentArgb = genre.accentArgb,
                 voxelKey = voxelKey,
                 pixelSubtitle = genre.id.uppercase(),
-                previewGames = list.sortedByDescending { it.famitsuAward?.score ?: 0 }.take(3),
+                previewGames = list.sortedByDescending { hallPreviewScore(it) }.take(4),
                 genre = genre
             )
         }
@@ -292,7 +294,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 accentArgb = st.accentArgb,
                 voxelKey = voxelKey,
                 pixelSubtitle = st.monogram,
-                previewGames = list.sortedByDescending { it.famitsuAward?.score ?: 0 }.take(3),
+                previewGames = list.sortedByDescending { hallPreviewScore(it) }.take(4),
                 studioId = st.id
             )
         }
@@ -397,6 +399,45 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     val filteredRoms: StateFlow<List<UserRomEntry>> = displayedGames.map { list ->
         list.map { it.activeRom }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val flagshipPrefixesForSeries: Map<String, Set<String>> = mapOf(
+        "宝可梦" to setOf("BPE", "BPR", "AXV", "AXP", "BPG"),
+        "塞尔达传说" to setOf("BZM", "AZL"),
+        "火焰纹章" to setOf("AE7", "BE8", "AFE"),
+        "恶魔城" to setOf("A2C", "ACH", "AAM"),
+        "银河战士" to setOf("AMT", "BMX"),
+        "星之卡比" to setOf("B8K", "A7K"),
+        "马力欧" to setOf("A3M", "BMJ", "AA2", "AMA"),
+        "黄金太阳" to setOf("AGS", "AGF"),
+        "逆转裁判" to setOf("AGY", "A3G", "BG3"),
+        "高级战争" to setOf("AW2", "AWR"),
+        "最终幻想" to setOf("BFF", "AFX", "BF6"),
+        "洛克人" to setOf("AZ3", "BZ3", "ARE"),
+        "索尼克" to setOf("ASO", "B3N", "BSO"),
+        "牧场物语" to setOf("A4N", "BFG"),
+        "瓦力欧" to setOf("RZW", "AWA", "AZW"),
+        "超级机器人大战" to setOf("AS2", "BSR", "ASR"),
+        "合金弹头" to setOf("BSL"),
+        "圣剑传说" to setOf("AVS"),
+        "我们的太阳" to setOf("U3I", "U32"),
+        "节奏天国" to setOf("BRI"),
+        "王国之心" to setOf("BKH"),
+        "地球冒险" to setOf("B3J", "A2M")
+    )
+
+    private fun hallPreviewScore(game: AggregatedGame, seriesId: String = ""): Int {
+        val art = game.artworkRom
+        var score = (game.famitsuAward?.score ?: 0) * 35
+        if (!game.activeRom.isHack) score += 5000
+        if (art.coverKey.isNotBlank() || art.pmGameId > 0) score += 2000
+        if (art.snapKey.isNotBlank() || art.pmGameId > 0) score += 1000
+        val p3 = art.serial.uppercase().take(3)
+        val flagshipPrefixes = flagshipPrefixesForSeries[seriesId]
+        if (flagshipPrefixes != null && p3 in flagshipPrefixes) {
+            score += 3200
+        }
+        return score
+    }
 
     private fun seriesAccentArgb(series: String): Long {
         return when (series) {
@@ -514,6 +555,19 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         app.prefs.launcherViewMode = mode.id
     }
 
+    fun setLauncherTheme(theme: LauncherThemeId) {
+        launcherTheme.value = theme
+        app.prefs.launcherThemeId = theme.id
+        statusToast.value = "已切换主题：${theme.displayName}"
+    }
+
+    fun cycleLauncherTheme(delta: Int) {
+        val themes = LauncherThemeId.entries
+        val curr = themes.indexOf(launcherTheme.value).coerceAtLeast(0)
+        val next = themes[(curr + delta + themes.size) % themes.size]
+        setLauncherTheme(next)
+    }
+
     fun isInHallHub(): Boolean = activeTab.value.isHallHubTab && enteredHall.value == null
 
     fun switchTab(tab: LibraryFilterTab) {
@@ -620,6 +674,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     suspend fun loadCoverBitmapAsync(game: AggregatedGame): Bitmap = withContext(Dispatchers.IO) {
         app.mediaPack.loadCoverBitmapForRom(game.artworkRom)
+    }
+
+    fun peekSnapBitmap(game: AggregatedGame): Bitmap? {
+        return app.mediaPack.peekSnapBitmapForRom(game.artworkRom)
+    }
+
+    suspend fun loadSnapBitmapAsync(game: AggregatedGame): Bitmap? = withContext(Dispatchers.IO) {
+        app.mediaPack.loadSnapBitmapForRom(game.artworkRom)
     }
 
     fun getCoverBitmap(rom: UserRomEntry): Bitmap {

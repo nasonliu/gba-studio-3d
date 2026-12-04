@@ -142,6 +142,16 @@ class MediaPackReader(
         return bundleCache.get(key)
     }
 
+    fun peekSnapBitmapForRom(rom: UserRomEntry): Bitmap? {
+        if (rom.pmGameId > 0) {
+            val extKey = "ext:${rom.pmGameId}:${rom.pmRegion}:snap"
+            bitmapCache.get(extKey)?.let { if (!it.isRecycled) return it }
+        }
+        val k = rom.snapKey
+        if (k.isEmpty()) return null
+        return bitmapCache.get("s:$k")?.takeIf { !it.isRecycled }
+    }
+
     fun loadCoverBitmap(coverKey: String, fallbackTitle: String, serial: String, isHack: Boolean): Bitmap {
         val cacheKey = if (coverKey.isNotEmpty()) "c:$coverKey" else "proc:$serial:$fallbackTitle"
         bitmapCache.get(cacheKey)?.let { return it }
@@ -202,7 +212,7 @@ class MediaPackReader(
         val extLogo = loadExtCached(ext, rom, "logo")
 
         val back = extBack ?: run {
-            val k = "proc_back:${rom.romId}:${rom.pmGameId}"
+            val k = "proc_back:${rom.romId}:${rom.pmGameId}:${rom.coverKey}"
             bitmapCache.get(k) ?: ProceduralArtGenerator.generateRetailBack(
                 title = rom.displayTitle,
                 englishTitle = rom.englishTitle,
@@ -210,20 +220,32 @@ class MediaPackReader(
                 releaseYear = rom.releaseYear,
                 genre = rom.genre,
                 description = rom.description,
-                snapBitmap = snap
+                snapBitmap = snap,
+                coverBitmap = front
             ).also { bitmapCache.put(k, it) }
         }
 
         val spine = extSpine ?: run {
-            val k = "proc_spine:${rom.romId}"
+            val k = "proc_spine:${rom.romId}:${rom.coverKey}"
             bitmapCache.get(k) ?: ProceduralArtGenerator.generateBoxSpine(
                 title = rom.displayTitle,
                 serial = rom.serial,
-                isHack = rom.isHack
+                isHack = rom.isHack,
+                coverBitmap = front
             ).also { bitmapCache.put(k, it) }
         }
 
-        val cartLabel = extLabel ?: (snap ?: front)
+        val cartLabel = extLabel ?: run {
+            val k = "proc_label:${rom.romId}:${rom.coverKey}"
+            bitmapCache.get(k) ?: ProceduralArtGenerator.generateCartridgeLabel(
+                frontCover = front,
+                snap = snap,
+                title = rom.displayTitle,
+                serial = rom.serial,
+                publisher = rom.publisher,
+                isHack = rom.isHack
+            ).also { bitmapCache.put(k, it) }
+        }
 
         return RomArtworkBundle(
             frontCover = front,

@@ -3,6 +3,7 @@ package com.gbastudio.app.data
 import android.content.Context
 import android.content.SharedPreferences
 import com.gbastudio.app.engine.KpaProfileMode
+import com.gbastudio.app.ui.theme.LauncherThemeId
 
 enum class LauncherViewMode(val id: Int, val label: String) {
     COVER_FLOW(0, "3D 封面流"),
@@ -79,6 +80,11 @@ class AppPreferences(context: Context) {
     var launcherViewMode: Int
         get() = prefs.getInt("launcher_view_mode", LauncherViewMode.STAGE_3D.id)
         set(value) = prefs.edit().putInt("launcher_view_mode", value).apply()
+
+    var launcherThemeId: String
+        get() = prefs.getString("launcher_theme_id", LauncherThemeId.POCKET_STAGE.id)
+            ?: LauncherThemeId.POCKET_STAGE.id
+        set(value) = prefs.edit().putString("launcher_theme_id", value).apply()
 
     var swapConfirmAB: Boolean
         get() = prefs.getBoolean("swap_confirm_ab", false)

@@ -92,13 +92,23 @@ object MuseumTaxonomy {
         StudioRule("hal_lab", "HAL Laboratory", "HAL", 0xFFF43F5E, listOf("hal laboratory", "hal lab")),
         StudioRule("camelot", "Camelot 黄金太阳组", "CAM", 0xFFF59E0B, listOf("camelot")),
         StudioRule("treasure", "Treasure 财宝社", "TRS", 0xFFA855F7, listOf("treasure")),
-        StudioRule("natsume", "Natsume 夏目", "NAT", 0xFF22C55E, listOf("natsume", "marvelous", "夏目")),
+        StudioRule("natsume", "Natsume 夏目", "NAT", 0xFF22C55E, listOf("natsume", "夏目")),
+        StudioRule("marvelous", "Marvelous", "MRV", 0xFF10B981, listOf("marvelous")),
         StudioRule("thq", "THQ", "THQ", 0xFF38BDF8, listOf("thq")),
         StudioRule("ubisoft", "Ubisoft 育碧", "UBI", 0xFF6366F1, listOf("ubisoft", "育碧")),
         StudioRule("ea", "EA Games", "EA", 0xFFEC4899, listOf("ea games", "electronic arts")),
         StudioRule("activision", "Activision 动视", "ACT", 0xFF94A3B8, listOf("activision")),
         StudioRule("atari", "Atari / Infogrames", "ATR", 0xFFEF4444, listOf("atari", "infogrames")),
-        StudioRule("snk", "SNK", "SNK", 0xFF0284C7, listOf("snk"))
+        StudioRule("snk", "SNK", "SNK", 0xFF0284C7, listOf("snk")),
+        StudioRule("midway", "Midway", "MID", 0xFFF43F5E, listOf("midway")),
+        StudioRule("kemco", "Kemco", "KEM", 0xFF3B82F6, listOf("kemco")),
+        StudioRule("majesco", "Majesco", "MAJ", 0xFFF97316, listOf("majesco")),
+        StudioRule("acclaim", "Acclaim", "ACL", 0xFF06B6D4, listOf("acclaim")),
+        StudioRule("hudson", "Hudson Soft", "HUD", 0xFF22C55E, listOf("hudson")),
+        StudioRule("taito", "Taito 太东", "TAI", 0xFF0EA5E9, listOf("taito")),
+        StudioRule("disney", "Disney Interactive", "DIS", 0xFF8B5CF6, listOf("disney")),
+        StudioRule("zoo_digital", "Zoo Digital", "ZOO", 0xFF84CC16, listOf("zoo digital")),
+        StudioRule("bam", "BAM Entertainment", "BAM", 0xFFEA580C, listOf("bam entertainment"))
     )
 
     private val fallbackColors = longArrayOf(

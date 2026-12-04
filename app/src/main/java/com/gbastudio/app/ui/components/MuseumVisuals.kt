@@ -48,6 +48,7 @@ import com.gbastudio.app.data.FamitsuAward
 import com.gbastudio.app.data.FamitsuTier
 import com.gbastudio.app.data.MuseumGenre
 import com.gbastudio.app.data.StudioInfo
+import com.gbastudio.app.ui.theme.LocalLauncherPalette
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -211,22 +212,24 @@ fun StudioEmblemBadge(
     studio: StudioInfo,
     size: Dp = 24.dp
 ) {
+    val palette = LocalLauncherPalette.current
     val col = Color(studio.accentArgb)
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(size)
-            .clip(RoundedCornerShape(7.dp))
-            .background(Brush.linearGradient(listOf(col, col.copy(alpha = 0.55f))))
-            .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(7.dp))
+            .size(width = size * 1.45f, height = size)
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (palette.isLight) col.copy(alpha = 0.12f) else Color(0xFF101626))
+            .border(0.8.dp, col.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 3.dp, vertical = 2.dp)
     ) {
-        Text(
-            text = studio.monogram,
-            color = Color.White,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Black,
-            fontSize = if (studio.monogram.length >= 3) (size.value * 0.31f).sp else (size.value * 0.38f).sp,
-            maxLines = 1
+        StudioBrandLogo(
+            studioId = studio.id,
+            displayName = studio.displayName,
+            monogram = studio.monogram,
+            accentColor = col,
+            isHero = false,
+            compact = true
         )
     }
 }
@@ -432,30 +435,62 @@ fun KeycapLegend(
     keyText: String,
     actionText: String
 ) {
+    val palette = LocalLauncherPalette.current
+    val upperKey = keyText.trim().uppercase()
+    val coloredButtonSpec: Pair<Color, Color>? = if (palette.useColoredAbxyCaps) {
+        when (upperKey) {
+            "A" -> Color(0xFFD6333B) to Color.White
+            "B" -> Color(0xFFF59E0B) to Color(0xFF1A1000)
+            "X" -> Color(0xFF5B5FEF) to Color.White
+            "Y" -> Color(0xFF2EE59D) to Color(0xFF042016)
+            else -> null
+        }
+    } else null
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .clip(RoundedCornerShape(5.dp))
-                .background(Color(0x33FFFFFF))
-                .border(0.8.dp, Color(0x44FFFFFF), RoundedCornerShape(5.dp))
-                .padding(horizontal = 5.dp, vertical = 1.dp)
-        ) {
-            Text(
-                text = keyText,
-                color = Color(0xFFE2E8F0),
-                fontSize = 9.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace
-            )
+        if (coloredButtonSpec != null) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(coloredButtonSpec.first)
+                    .border(0.8.dp, Color.White.copy(alpha = 0.45f), CircleShape)
+            ) {
+                Text(
+                    text = upperKey,
+                    color = coloredButtonSpec.second,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Black,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+        } else {
+            val shape = RoundedCornerShape(palette.chipRadiusDp.coerceIn(3, 8).dp)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .clip(shape)
+                    .background(palette.keycapBg)
+                    .border(0.8.dp, palette.keycapBorder, shape)
+                    .padding(horizontal = 5.dp, vertical = 1.dp)
+            ) {
+                Text(
+                    text = keyText,
+                    color = palette.keycapText,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
         }
         Text(
             text = actionText,
-            color = Color(0xFF94A3B8),
-            fontSize = 9.sp,
+            color = palette.textSecondary,
+            fontSize = 10.sp,
             maxLines = 1
         )
         Spacer(Modifier.width(2.dp))

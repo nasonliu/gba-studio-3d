@@ -1,7 +1,9 @@
 package com.gbastudio.app.ui.components
 
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.net.Uri
+import android.view.TextureView
 import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.RepeatMode
@@ -29,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -41,6 +44,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -49,14 +53,34 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import com.gbastudio.app.GbaStudioApp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+
+private fun applyCenterCrop(view: TextureView, videoW: Int, videoH: Int) {
+    val vw = view.width
+    val vh = view.height
+    if (vw <= 0 || vh <= 0 || videoW <= 0 || videoH <= 0) return
+    val videoRatio = videoW.toFloat() / videoH.toFloat()
+    val viewRatio = vw.toFloat() / vh.toFloat()
+    val scaleX: Float
+    val scaleY: Float
+    if (videoRatio > viewRatio) {
+        scaleX = videoRatio / viewRatio
+        scaleY = 1f
+    } else {
+        scaleX = 1f
+        scaleY = viewRatio / videoRatio
+    }
+    val matrix = Matrix().apply {
+        setScale(scaleX, scaleY, vw / 2f, vh / 2f)
+    }
+    view.setTransform(matrix)
+}
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -70,7 +94,10 @@ fun GameVideoOrSnapPreview(
     playbackActive: Boolean = true,
     onToggleAudio: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
-    showBadge: Boolean = true
+    showBadge: Boolean = true,
+    cornerRadius: Dp = 12.dp,
+    showScrim: Boolean = true,
+    badgeTextOverride: String? = null
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as GbaStudioApp
@@ -128,10 +155,22 @@ fun GameVideoOrSnapPreview(
         }
     }
     var loadedUri by remember(player) { mutableStateOf<String?>(null) }
+    var videoW by remember(player) { mutableIntStateOf(240) }
+    var videoH by remember(player) { mutableIntStateOf(160) }
 
     DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    videoW = videoSize.width
+                    videoH = videoSize.height
+                }
+            }
+        }
+        player.addListener(listener)
         onDispose {
             runCatching {
+                player.removeListener(listener)
                 player.volume = 0f
                 player.playWhenReady = false
                 player.stop()
@@ -163,35 +202,43 @@ fun GameVideoOrSnapPreview(
         }
     }
 
+    val clipShape = RoundedCornerShape(cornerRadius)
+
     if (shouldPlay && !activeUri.isNullOrBlank()) {
-        Box(modifier = modifier.clip(RoundedCornerShape(14.dp)).background(Color.Black)) {
+        Box(modifier = modifier.clip(clipShape).background(Color.Black)) {
             AndroidView(
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        useController = false
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    TextureView(ctx).apply {
+                        isOpaque = false
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
-                        this.player = player
+                        addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                            applyCenterCrop(v as TextureView, videoW, videoH)
+                        }
+                        player.setVideoTextureView(this)
                     }
                 },
                 update = { view ->
-                    if (view.player !== player) {
-                        view.player = player
-                    }
+                    player.setVideoTextureView(view)
+                    applyCenterCrop(view, videoW, videoH)
+                },
+                onRelease = { view ->
+                    runCatching { player.clearVideoTextureView(view) }
                 },
                 modifier = Modifier.fillMaxSize()
             )
             if (showBadge) {
+                val badgeTxt = badgeTextOverride
+                    ?: if (externalVideoGameId > 0 && videoUri.isBlank()) "240×160 实机" else "实机视频"
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(8.dp)
+                        .padding(6.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0x99000000))
+                        .background(Color(0xAA000000))
                         .let { if (onToggleAudio != null) it.clickable(onClick = onToggleAudio) else it }
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
@@ -205,7 +252,7 @@ fun GameVideoOrSnapPreview(
                         Spacer(Modifier.width(3.dp))
                     }
                     Text(
-                        text = if (externalVideoGameId > 0 && videoUri.isBlank()) "240×160 实机视频" else "实机视频预览",
+                        text = badgeTxt,
                         color = Color.White,
                         fontSize = 10.sp
                     )
@@ -218,11 +265,11 @@ fun GameVideoOrSnapPreview(
         val inf = rememberInfiniteTransition(label = "kenburns")
         val scale by inf.animateFloat(
             initialValue = 1.0f,
-            targetValue = 1.12f,
+            targetValue = 1.10f,
             animationSpec = infiniteRepeatable(tween(7000), RepeatMode.Reverse),
             label = "scale"
         )
-        Box(modifier = modifier.clip(RoundedCornerShape(14.dp)).background(Color(0xFF0E121B))) {
+        Box(modifier = modifier.clip(clipShape).background(Color(0xFF0E121B))) {
             Image(
                 bitmap = img.asImageBitmap(),
                 contentDescription = null,
@@ -234,24 +281,27 @@ fun GameVideoOrSnapPreview(
                         scaleY = scale
                     }
             )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, Color(0x66060912))
+            if (showScrim) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color(0x66060912))
+                            )
                         )
-                    )
-            )
+                )
+            }
             if (showBadge) {
+                val badgeTxt = badgeTextOverride ?: if (snapBitmap != null) "实机截图" else "卡带艺术图"
                 Text(
-                    text = if (snapBitmap != null) "实机截图" else "卡带艺术图",
-                    color = Color(0xFFDDE6FF),
+                    text = badgeTxt,
+                    color = Color(0xFFE6ECFF),
                     fontSize = 10.sp,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(8.dp)
-                        .background(Color(0x88000000), RoundedCornerShape(6.dp))
+                        .padding(6.dp)
+                        .background(Color(0x99000000), RoundedCornerShape(6.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }
