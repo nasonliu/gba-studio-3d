@@ -58,7 +58,9 @@ import com.gbastudio.app.input.HotkeyManager
 import com.gbastudio.app.input.MotionCartridgeDetector
 import com.gbastudio.app.input.MotionCartridgeType
 import com.gbastudio.app.input.MotionSensorController
+import com.gbastudio.app.input.MotionTiltSolver
 import com.gbastudio.app.input.RetroButton
+import com.gbastudio.app.input.RumblePacketCodec
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.TimeZone
@@ -81,6 +83,7 @@ class EmulatorActivity : ComponentActivity() {
 
     private var lastRumbleStrength = 0
     private var lastRumbleTriggerMs = 0L
+    private var continuousRumbleActive = false
 
     private var playableRomFile: File? = null
     private var sessionStartMs = 0L
@@ -116,12 +119,16 @@ class EmulatorActivity : ComponentActivity() {
     private var hd2dBloom by mutableFloatStateOf(Hd2dPreset.STANDARD.bloom)
     private var hd2dLighting by mutableFloatStateOf(Hd2dPreset.STANDARD.lighting)
     private var hd2dDioramaTilt by mutableFloatStateOf(Hd2dPreset.STANDARD.tilt)
+    private var hd2dDynamicLights by mutableFloatStateOf(Hd2dPreset.STANDARD.dynamicLights)
+    private var hd2dWaterFx by mutableFloatStateOf(Hd2dPreset.STANDARD.waterFx)
     private var hd2dMultiLayerActive by mutableStateOf(false)
     private var hd2dDebugSummary by mutableStateOf("")
     private var gyroEnabled by mutableStateOf(true)
     private var gyroSensitivity by mutableFloatStateOf(1.0f)
     private var gyroInvertZ by mutableStateOf(false)
     private var rumbleEnabled by mutableStateOf(true)
+    private var adaptiveHapticsEnabled by mutableStateOf(true)
+    private var adaptiveHapticsIntensity by mutableFloatStateOf(0.65f)
     private var viewportRect by mutableStateOf(ViewportCalculator.calculate(960, 640, ScalingMode.AUTO_INTEGER))
     private var osdText by mutableStateOf<String?>(null)
     private var osdSeq = 0
@@ -164,10 +171,14 @@ class EmulatorActivity : ComponentActivity() {
         hd2dBloom = app.prefs.hd2dBloom
         hd2dLighting = app.prefs.hd2dLighting
         hd2dDioramaTilt = app.prefs.hd2dDioramaTilt
+        hd2dDynamicLights = app.prefs.hd2dDynamicLights
+        hd2dWaterFx = app.prefs.hd2dWaterFx
         gyroEnabled = app.prefs.gyroEnabled
         gyroSensitivity = app.prefs.gyroSensitivity
         gyroInvertZ = app.prefs.gyroInvertZ
         rumbleEnabled = app.prefs.rumbleEnabled
+        adaptiveHapticsEnabled = app.prefs.adaptiveHapticsEnabled
+        adaptiveHapticsIntensity = app.prefs.adaptiveHapticsIntensity
 
         motionCartType = MotionCartridgeDetector.detect(romEntry.serial, romEntry.baseSerial, romEntry.displayTitle)
         motionController = MotionSensorController(this)
@@ -229,8 +240,11 @@ class EmulatorActivity : ComponentActivity() {
             hd2dBlur,
             hd2dBloom,
             hd2dLighting,
-            hd2dDioramaTilt
+            hd2dDioramaTilt,
+            hd2dDynamicLights,
+            hd2dWaterFx
         )
+        syncAdaptiveHapticsConfig()
         NativeEngine.nativeSetBezelStyle(bezelId)
         loadCustomBezelIfPresent()
 
@@ -277,6 +291,8 @@ class EmulatorActivity : ComponentActivity() {
                         hd2dBloom = hd2dBloom,
                         hd2dLighting = hd2dLighting,
                         hd2dDioramaTilt = hd2dDioramaTilt,
+                        hd2dDynamicLights = hd2dDynamicLights,
+                        hd2dWaterFx = hd2dWaterFx,
                         hd2dMultiLayerActive = hd2dMultiLayerActive,
                         hd2dDebugSummary = hd2dDebugSummary,
                         liveCameraTilt = motionController.currentCameraTilt(),
@@ -287,6 +303,8 @@ class EmulatorActivity : ComponentActivity() {
                         gyroSensitivity = gyroSensitivity,
                         gyroInvertZ = gyroInvertZ,
                         rumbleEnabled = rumbleEnabled,
+                        adaptiveHapticsEnabled = adaptiveHapticsEnabled,
+                        adaptiveHapticsIntensity = adaptiveHapticsIntensity,
                         isKonkrPocketAdvance = app.deviceProfile.isKonkrPocketAdvance,
                         activeSection = menuSection,
                         menuCursor = menuCursor,
@@ -330,11 +348,14 @@ class EmulatorActivity : ComponentActivity() {
                             app.uiSfx.playFocus()
                             applyHd2dPreset(preset)
                         },
-                        onHd2dSlidersChanged = { par, blur, bloom, light, tilt ->
-                            applyHd2dCustom(par, blur, bloom, light, tilt)
+                        onHd2dSlidersChanged = { par, blur, bloom, light, tilt, dynL, watFx ->
+                            applyHd2dCustom(par, blur, bloom, light, tilt, dynL, watFx)
                         },
                         onGyroConfigChanged = { en, sens, invZ, rum ->
                             applyGyroConfig(en, sens, invZ, rum)
+                        },
+                        onAdaptiveHapticsChanged = { en, inten ->
+                            applyAdaptiveHapticsConfig(en, inten)
                         },
                         onRecenterGyro = {
                             recenterGyroWithFeedback()
@@ -434,7 +455,9 @@ class EmulatorActivity : ComponentActivity() {
             hd2dBlur,
             hd2dBloom,
             hd2dLighting,
-            hd2dDioramaTilt
+            hd2dDioramaTilt,
+            hd2dDynamicLights,
+            hd2dWaterFx
         )
         syncMotionControllerConfig()
         hd2dMultiLayerActive = NativeEngine.nativeIsHd2dMultiLayerActive()
@@ -450,12 +473,22 @@ class EmulatorActivity : ComponentActivity() {
         hd2dBloom = preset.bloom
         hd2dLighting = preset.lighting
         hd2dDioramaTilt = preset.tilt
+        hd2dDynamicLights = preset.dynamicLights
+        hd2dWaterFx = preset.waterFx
         app.prefs.applyHd2dPreset(preset)
         pushHd2dNativeConfig()
         showOsd("HD-2D: ${preset.label}")
     }
 
-    private fun applyHd2dCustom(par: Float, blur: Float, bloom: Float, light: Float, tilt: Float) {
+    private fun applyHd2dCustom(
+        par: Float,
+        blur: Float,
+        bloom: Float,
+        light: Float,
+        tilt: Float,
+        dynLights: Float,
+        waterFx: Float
+    ) {
         val wasDisabled = !hd2dEnabled
         hd2dEnabled = true
         hd2dPresetId = Hd2dPreset.CUSTOM.id
@@ -464,6 +497,8 @@ class EmulatorActivity : ComponentActivity() {
         hd2dBloom = bloom.coerceIn(0f, 1f)
         hd2dLighting = light.coerceIn(0f, 1f)
         hd2dDioramaTilt = tilt.coerceIn(0f, 1f)
+        hd2dDynamicLights = dynLights.coerceIn(0f, 1f)
+        hd2dWaterFx = waterFx.coerceIn(0f, 1f)
         app.prefs.hd2dEnabled = true
         app.prefs.hd2dPresetId = Hd2dPreset.CUSTOM.id
         app.prefs.hd2dParallax = hd2dParallax
@@ -471,13 +506,15 @@ class EmulatorActivity : ComponentActivity() {
         app.prefs.hd2dBloom = hd2dBloom
         app.prefs.hd2dLighting = hd2dLighting
         app.prefs.hd2dDioramaTilt = hd2dDioramaTilt
+        app.prefs.hd2dDynamicLights = hd2dDynamicLights
+        app.prefs.hd2dWaterFx = hd2dWaterFx
         pushHd2dNativeConfig()
         if (wasDisabled) showOsd("已开启自定义 HD-2D 视差光效")
     }
 
     private fun applyGyroConfig(enabled: Boolean, sensitivity: Float, invertZ: Boolean, rumble: Boolean) {
         gyroEnabled = enabled
-        gyroSensitivity = sensitivity.coerceIn(0.4f, 2.5f)
+        gyroSensitivity = sensitivity.coerceIn(MotionTiltSolver.MIN_GYRO_SENSITIVITY, MotionTiltSolver.MAX_GYRO_SENSITIVITY)
         gyroInvertZ = invertZ
         rumbleEnabled = rumble
         app.prefs.gyroEnabled = gyroEnabled
@@ -488,6 +525,24 @@ class EmulatorActivity : ComponentActivity() {
             stopVibrator()
         }
         syncMotionControllerConfig()
+    }
+
+    private fun syncAdaptiveHapticsConfig() {
+        val hasNativeRumbleCart = (motionCartType == MotionCartridgeType.GYRO_AND_RUMBLE ||
+            motionCartType == MotionCartridgeType.RUMBLE_ONLY)
+        NativeEngine.nativeSetAdaptiveHapticsConfig(
+            enabled = rumbleEnabled && adaptiveHapticsEnabled,
+            intensity = adaptiveHapticsIntensity,
+            suppressForNativeCart = hasNativeRumbleCart
+        )
+    }
+
+    private fun applyAdaptiveHapticsConfig(enabled: Boolean, intensity: Float) {
+        adaptiveHapticsEnabled = enabled
+        adaptiveHapticsIntensity = intensity.coerceIn(0.2f, 1.0f)
+        app.prefs.adaptiveHapticsEnabled = adaptiveHapticsEnabled
+        app.prefs.adaptiveHapticsIntensity = adaptiveHapticsIntensity
+        syncAdaptiveHapticsConfig()
     }
 
     private fun syncMotionControllerConfig() {
@@ -516,9 +571,10 @@ class EmulatorActivity : ComponentActivity() {
     }
 
     private fun stopVibrator() {
-        if (lastRumbleStrength > 0) {
+        if (lastRumbleStrength > 0 || continuousRumbleActive) {
             vibrator?.cancel()
             lastRumbleStrength = 0
+            continuousRumbleActive = false
         }
     }
 
@@ -528,32 +584,39 @@ class EmulatorActivity : ComponentActivity() {
             return
         }
         val now = System.currentTimeMillis()
-        if (packed >= 0) {
-            val strong = (packed ushr 16) and 0xFFFF
-            val weak = packed and 0xFFFF
-            val strength = maxOf(strong, weak)
-            if (strength <= 0) {
-                stopVibrator()
-                return
+        val pkt = RumblePacketCodec.decode(packed)
+        if (pkt != null) {
+            val strength8 = pkt.maxStrength8
+            if (pkt.isOneShot) {
+                continuousRumbleActive = false
+                if (strength8 > 0) {
+                    triggerRumblePulse(strength8, pkt.durationMs, now, continuous = false)
+                }
+            } else {
+                if (strength8 <= 0) {
+                    stopVibrator()
+                    return
+                }
+                if (!continuousRumbleActive || kotlin.math.abs(strength8 - lastRumbleStrength) > 32 || (now - lastRumbleTriggerMs) >= 120L) {
+                    triggerRumblePulse(strength8, pkt.durationMs, now, continuous = true)
+                }
             }
-            if (lastRumbleStrength == 0 || kotlin.math.abs(strength - lastRumbleStrength) > 8000 || (now - lastRumbleTriggerMs) >= 120L) {
-                triggerRumblePulse(strength, now)
-            }
-        } else if (lastRumbleStrength > 0 && (now - lastRumbleTriggerMs) >= 120L) {
-            triggerRumblePulse(lastRumbleStrength, now)
+        } else if (continuousRumbleActive && lastRumbleStrength > 0 && (now - lastRumbleTriggerMs) >= 120L) {
+            triggerRumblePulse(lastRumbleStrength, 180L, now, continuous = true)
         }
     }
 
-    private fun triggerRumblePulse(strength: Int, nowMs: Long) {
+    private fun triggerRumblePulse(strength8: Int, durationMs: Long, nowMs: Long, continuous: Boolean) {
         val v = vibrator ?: return
         if (!v.hasVibrator()) return
         val amp = if (v.hasAmplitudeControl()) {
-            ((strength / 65535f) * 255f).toInt().coerceIn(32, 255)
+            strength8.coerceIn(36, 255)
         } else {
             VibrationEffect.DEFAULT_AMPLITUDE
         }
-        v.vibrate(VibrationEffect.createOneShot(180L, amp))
-        lastRumbleStrength = strength
+        v.vibrate(VibrationEffect.createOneShot(durationMs.coerceIn(20L, 220L), amp))
+        continuousRumbleActive = continuous
+        lastRumbleStrength = if (continuous) strength8 else 0
         lastRumbleTriggerMs = nowMs
     }
 
@@ -856,7 +919,7 @@ class EmulatorActivity : ComponentActivity() {
                 applyShaderSettings(s.id, colorCorrId, interframeBlend)
             }
             2 -> {
-                menuCursor = (menuCursor + delta + 10) % 10
+                menuCursor = (menuCursor + delta + 14) % 14
             }
             3 -> {
                 val n = ShaderCatalog.bezels.size
@@ -894,15 +957,19 @@ class EmulatorActivity : ComponentActivity() {
                         val idx = list.indexOf(cur).coerceAtLeast(0)
                         applyHd2dPreset(list[(idx + delta + list.size) % list.size])
                     }
-                    1 -> applyHd2dCustom((hd2dParallax + delta * 0.05f).coerceIn(0f, 1f), hd2dBlur, hd2dBloom, hd2dLighting, hd2dDioramaTilt)
-                    2 -> applyHd2dCustom(hd2dParallax, (hd2dBlur + delta * 0.05f).coerceIn(0f, 1f), hd2dBloom, hd2dLighting, hd2dDioramaTilt)
-                    3 -> applyHd2dCustom(hd2dParallax, hd2dBlur, (hd2dBloom + delta * 0.05f).coerceIn(0f, 1f), hd2dLighting, hd2dDioramaTilt)
-                    4 -> applyHd2dCustom(hd2dParallax, hd2dBlur, hd2dBloom, (hd2dLighting + delta * 0.05f).coerceIn(0f, 1f), hd2dDioramaTilt)
-                    5 -> applyHd2dCustom(hd2dParallax, hd2dBlur, hd2dBloom, hd2dLighting, (hd2dDioramaTilt + delta * 0.05f).coerceIn(0f, 1f))
-                    6 -> applyGyroConfig(!gyroEnabled, gyroSensitivity, gyroInvertZ, rumbleEnabled)
-                    7 -> applyGyroConfig(gyroEnabled, (gyroSensitivity + delta * 0.10f).coerceIn(0.4f, 2.5f), gyroInvertZ, rumbleEnabled)
-                    8 -> applyGyroConfig(gyroEnabled, gyroSensitivity, !gyroInvertZ, rumbleEnabled)
-                    9 -> applyGyroConfig(gyroEnabled, gyroSensitivity, gyroInvertZ, !rumbleEnabled)
+                    1 -> applyHd2dCustom((hd2dParallax + delta * 0.05f).coerceIn(0f, 1f), hd2dBlur, hd2dBloom, hd2dLighting, hd2dDioramaTilt, hd2dDynamicLights, hd2dWaterFx)
+                    2 -> applyHd2dCustom(hd2dParallax, (hd2dBlur + delta * 0.05f).coerceIn(0f, 1f), hd2dBloom, hd2dLighting, hd2dDioramaTilt, hd2dDynamicLights, hd2dWaterFx)
+                    3 -> applyHd2dCustom(hd2dParallax, hd2dBlur, (hd2dBloom + delta * 0.05f).coerceIn(0f, 1f), hd2dLighting, hd2dDioramaTilt, hd2dDynamicLights, hd2dWaterFx)
+                    4 -> applyHd2dCustom(hd2dParallax, hd2dBlur, hd2dBloom, (hd2dLighting + delta * 0.05f).coerceIn(0f, 1f), hd2dDioramaTilt, hd2dDynamicLights, hd2dWaterFx)
+                    5 -> applyHd2dCustom(hd2dParallax, hd2dBlur, hd2dBloom, hd2dLighting, hd2dDioramaTilt, (hd2dDynamicLights + delta * 0.05f).coerceIn(0f, 1f), hd2dWaterFx)
+                    6 -> applyHd2dCustom(hd2dParallax, hd2dBlur, hd2dBloom, hd2dLighting, hd2dDioramaTilt, hd2dDynamicLights, (hd2dWaterFx + delta * 0.05f).coerceIn(0f, 1f))
+                    7 -> applyHd2dCustom(hd2dParallax, hd2dBlur, hd2dBloom, hd2dLighting, (hd2dDioramaTilt + delta * 0.05f).coerceIn(0f, 1f), hd2dDynamicLights, hd2dWaterFx)
+                    8 -> applyGyroConfig(!gyroEnabled, gyroSensitivity, gyroInvertZ, rumbleEnabled)
+                    9 -> applyGyroConfig(gyroEnabled, (gyroSensitivity + delta * 0.05f).coerceIn(MotionTiltSolver.MIN_GYRO_SENSITIVITY, MotionTiltSolver.MAX_GYRO_SENSITIVITY), gyroInvertZ, rumbleEnabled)
+                    10 -> applyGyroConfig(gyroEnabled, gyroSensitivity, !gyroInvertZ, rumbleEnabled)
+                    11 -> applyGyroConfig(gyroEnabled, gyroSensitivity, gyroInvertZ, !rumbleEnabled)
+                    12 -> applyAdaptiveHapticsConfig(!adaptiveHapticsEnabled, adaptiveHapticsIntensity)
+                    13 -> applyAdaptiveHapticsConfig(adaptiveHapticsEnabled, (adaptiveHapticsIntensity + delta * 0.05f).coerceIn(0.2f, 1.0f))
                 }
             }
             3 -> {
@@ -923,9 +990,10 @@ class EmulatorActivity : ComponentActivity() {
             2 -> {
                 when (menuCursor) {
                     0 -> handleMenuLeftRight(1)
-                    6 -> applyGyroConfig(!gyroEnabled, gyroSensitivity, gyroInvertZ, rumbleEnabled)
-                    8 -> applyGyroConfig(gyroEnabled, gyroSensitivity, !gyroInvertZ, rumbleEnabled)
-                    9 -> applyGyroConfig(gyroEnabled, gyroSensitivity, gyroInvertZ, !rumbleEnabled)
+                    8 -> applyGyroConfig(!gyroEnabled, gyroSensitivity, gyroInvertZ, rumbleEnabled)
+                    10 -> applyGyroConfig(gyroEnabled, gyroSensitivity, !gyroInvertZ, rumbleEnabled)
+                    11 -> applyGyroConfig(gyroEnabled, gyroSensitivity, gyroInvertZ, !rumbleEnabled)
+                    12 -> applyAdaptiveHapticsConfig(!adaptiveHapticsEnabled, adaptiveHapticsIntensity)
                     else -> recenterGyroWithFeedback()
                 }
             }

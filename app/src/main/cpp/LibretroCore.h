@@ -2,6 +2,7 @@
 
 #include "libretro.h"
 #include "AudioEngine.h"
+#include "GbaAdaptiveHaptics.h"
 #include "GbaLayerExtractor.h"
 
 #include <atomic>
@@ -47,6 +48,7 @@ public:
         float illuminance
     );
     int32_t consumeRumblePacked();
+    void setAdaptiveHapticsConfig(bool enabled, float intensity, bool suppressForNativeCart);
     void setHd2dEnabled(bool enabled);
     bool isHd2dMultiLayerActive() const;
     Hd2dDiagnostics getHd2dDiagnostics() const;
@@ -185,10 +187,13 @@ private:
     std::atomic<float> illuminance_{0.0f};
     std::atomic<uint32_t> sensorEnabledMask_{0};
 
-    // Rumble motor state (consumed by Android UI/emu loop)
+    // Rumble motor & adaptive universal haptics state (consumed by Android UI/emu loop)
     std::atomic<uint16_t> rumbleStrong_{0};
     std::atomic<uint16_t> rumbleWeak_{0};
     std::atomic<bool> rumbleDirty_{false};
+    std::atomic<bool> nativeRumbleCartSeen_{false};
+    std::atomic<uint32_t> pendingAdaptivePulse_{0};
+    GbaAdaptiveHaptics adaptiveHaptics_;
 
     // GBA PPU live memory map & HD-2D multi-scroll-layer extraction
     GbaPpuMemoryView ppuMem_;

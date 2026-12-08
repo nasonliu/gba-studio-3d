@@ -76,13 +76,16 @@ object NativeEngine {
         illuminance: Float
     )
     external fun nativeConsumeRumbleState(): Int
+    external fun nativeSetAdaptiveHapticsConfig(enabled: Boolean, intensity: Float, suppressForNativeCart: Boolean)
     external fun nativeSetHd2dConfig(
         enabled: Boolean,
         parallax: Float,
         blur: Float,
         bloom: Float,
         lighting: Float,
-        dioramaTilt: Float
+        dioramaTilt: Float,
+        dynamicLights: Float,
+        waterFx: Float
     )
     external fun nativeSetHd2dCamera(yaw: Float, pitch: Float)
     external fun nativeIsHd2dMultiLayerActive(): Boolean

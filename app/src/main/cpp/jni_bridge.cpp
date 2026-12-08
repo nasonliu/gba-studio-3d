@@ -391,6 +391,23 @@ Java_com_gbastudio_app_engine_NativeEngine_nativeConsumeRumbleState(JNIEnv* /*en
 }
 
 JNIEXPORT void JNICALL
+Java_com_gbastudio_app_engine_NativeEngine_nativeSetAdaptiveHapticsConfig(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jboolean enabled,
+    jfloat intensity,
+    jboolean suppressForNativeCart
+) {
+    if (g_core) {
+        g_core->setAdaptiveHapticsConfig(
+            enabled == JNI_TRUE,
+            static_cast<float>(intensity),
+            suppressForNativeCart == JNI_TRUE
+        );
+    }
+}
+
+JNIEXPORT void JNICALL
 Java_com_gbastudio_app_engine_NativeEngine_nativeSetHd2dConfig(
     JNIEnv* /*env*/,
     jobject /*thiz*/,
@@ -399,7 +416,9 @@ Java_com_gbastudio_app_engine_NativeEngine_nativeSetHd2dConfig(
     jfloat blur,
     jfloat bloom,
     jfloat lighting,
-    jfloat dioramaTilt
+    jfloat dioramaTilt,
+    jfloat dynamicLights,
+    jfloat waterFx
 ) {
     bool isEnabled = (enabled == JNI_TRUE);
     if (g_core) {
@@ -413,6 +432,8 @@ Java_com_gbastudio_app_engine_NativeEngine_nativeSetHd2dConfig(
         cfg.bloomStrength = bloom;
         cfg.lightStrength = lighting;
         cfg.dioramaTilt = dioramaTilt;
+        cfg.dynamicLightStrength = dynamicLights;
+        cfg.waterFxStrength = waterFx;
         g_renderer->setHd2dConfig(cfg);
     }
 }
@@ -441,15 +462,16 @@ Java_com_gbastudio_app_engine_NativeEngine_nativeGetHd2dDebugSummary(JNIEnv* env
         return env->NewStringUTF("等待游戏启动中...");
     }
     const Hd2dDiagnostics diag = g_core->getHd2dDiagnostics();
-    char buf[192];
+    char buf[224];
     if (!diag.ppuValid) {
         std::snprintf(buf, sizeof(buf), "单层沙盘景深（当前核心未暴露 PPU 内存，建议切换 mGBA）");
     } else if (diag.multiLayerActive) {
         std::snprintf(
             buf, sizeof(buf),
-            "真多卷轴 %d 层透视（Mode %d · BG%d/OAM%d · 匹配%.0f%%）",
+            "真多卷轴 %d 层透视（Mode %d · BG%d/OAM%d · 匹配%.0f%% · 光源%d%s）",
             diag.planeCount, diag.bgMode, diag.activeBgCount, diag.activeOamBuckets,
-            diag.matchRatio * 100.0f
+            diag.matchRatio * 100.0f, diag.activeLightCount,
+            diag.waterDetected ? " · 水面✓" : ""
         );
     } else {
         std::snprintf(

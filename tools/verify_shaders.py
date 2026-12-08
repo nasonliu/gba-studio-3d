@@ -46,7 +46,9 @@ def instrument_for_glslc(src: str) -> str:
             out_loc += 1
         elif s.startswith("uniform ") and "sampler2D" not in s:
             lines.append(f"layout(location = {loc}) {line}")
-            loc += 4 if ("mat4" in s or "mat3" in s) else 1
+            arr_m = re.search(r"\[(\d+)\]", s)
+            arr_len = int(arr_m.group(1)) if arr_m else 1
+            loc += (4 if ("mat4" in s or "mat3" in s) else 1) * arr_len
         elif s.startswith("uniform sampler2D"):
             lines.append(f"layout(binding = {loc}) {line}")
             loc += 1

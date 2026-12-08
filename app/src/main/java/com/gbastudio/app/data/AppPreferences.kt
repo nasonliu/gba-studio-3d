@@ -3,6 +3,7 @@ package com.gbastudio.app.data
 import android.content.Context
 import android.content.SharedPreferences
 import com.gbastudio.app.engine.KpaProfileMode
+import com.gbastudio.app.input.MotionTiltSolver
 import com.gbastudio.app.ui.theme.LauncherThemeId
 
 enum class LauncherViewMode(val id: Int, val label: String) {
@@ -34,13 +35,15 @@ enum class Hd2dPreset(
     val blur: Float,
     val bloom: Float,
     val lighting: Float,
-    val tilt: Float
+    val tilt: Float,
+    val dynamicLights: Float,
+    val waterFx: Float
 ) {
-    OFF("off", "关闭·原生", false, 0f, 0f, 0f, 0f, 0f),
-    STANDARD("standard", "标准 HD-2D", true, 0.65f, 0.42f, 0.42f, 0.50f, 0.22f),
-    DIORAMA("diorama", "强透视沙盘", true, 0.95f, 0.68f, 0.52f, 0.65f, 0.45f),
-    CINEMA("cinema", "柔和光影", true, 0.45f, 0.34f, 0.62f, 0.62f, 0.16f),
-    CUSTOM("custom", "自定义", true, 0.65f, 0.42f, 0.42f, 0.50f, 0.22f);
+    OFF("off", "关闭·原生", false, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
+    STANDARD("standard", "标准 HD-2D", true, 0.65f, 0.42f, 0.42f, 0.50f, 0.22f, 0.72f, 0.75f),
+    DIORAMA("diorama", "强透视沙盘", true, 0.95f, 0.68f, 0.52f, 0.65f, 0.45f, 0.90f, 0.85f),
+    CINEMA("cinema", "柔和光影", true, 0.45f, 0.34f, 0.62f, 0.62f, 0.16f, 0.85f, 0.90f),
+    CUSTOM("custom", "自定义", true, 0.65f, 0.42f, 0.42f, 0.50f, 0.22f, 0.72f, 0.75f);
 
     companion object {
         fun fromId(id: String?): Hd2dPreset = entries.firstOrNull { it.id == id } ?: STANDARD
@@ -156,8 +159,8 @@ class AppPreferences(context: Context) {
         set(value) = prefs.edit().putBoolean("gyro_enabled", value).apply()
 
     var gyroSensitivity: Float
-        get() = prefs.getFloat("gyro_sensitivity", 1.0f).coerceIn(0.4f, 2.5f)
-        set(value) = prefs.edit().putFloat("gyro_sensitivity", value.coerceIn(0.4f, 2.5f)).apply()
+        get() = prefs.getFloat("gyro_sensitivity", 1.0f).coerceIn(MotionTiltSolver.MIN_GYRO_SENSITIVITY, MotionTiltSolver.MAX_GYRO_SENSITIVITY)
+        set(value) = prefs.edit().putFloat("gyro_sensitivity", value.coerceIn(MotionTiltSolver.MIN_GYRO_SENSITIVITY, MotionTiltSolver.MAX_GYRO_SENSITIVITY)).apply()
 
     var gyroInvertZ: Boolean
         get() = prefs.getBoolean("gyro_invert_z", false)
@@ -166,6 +169,14 @@ class AppPreferences(context: Context) {
     var rumbleEnabled: Boolean
         get() = prefs.getBoolean("rumble_enabled", true)
         set(value) = prefs.edit().putBoolean("rumble_enabled", value).apply()
+
+    var adaptiveHapticsEnabled: Boolean
+        get() = prefs.getBoolean("adaptive_haptics_enabled", true)
+        set(value) = prefs.edit().putBoolean("adaptive_haptics_enabled", value).apply()
+
+    var adaptiveHapticsIntensity: Float
+        get() = prefs.getFloat("adaptive_haptics_intensity", 0.65f).coerceIn(0.2f, 1.0f)
+        set(value) = prefs.edit().putFloat("adaptive_haptics_intensity", value.coerceIn(0.2f, 1.0f)).apply()
 
     var hd2dEnabled: Boolean
         get() = prefs.getBoolean("hd2d_enabled", true)
@@ -195,6 +206,14 @@ class AppPreferences(context: Context) {
         get() = prefs.getFloat("hd2d_diorama_tilt", Hd2dPreset.STANDARD.tilt).coerceIn(0f, 1f)
         set(value) = prefs.edit().putFloat("hd2d_diorama_tilt", value.coerceIn(0f, 1f)).apply()
 
+    var hd2dDynamicLights: Float
+        get() = prefs.getFloat("hd2d_dynamic_lights", Hd2dPreset.STANDARD.dynamicLights).coerceIn(0f, 1f)
+        set(value) = prefs.edit().putFloat("hd2d_dynamic_lights", value.coerceIn(0f, 1f)).apply()
+
+    var hd2dWaterFx: Float
+        get() = prefs.getFloat("hd2d_water_fx", Hd2dPreset.STANDARD.waterFx).coerceIn(0f, 1f)
+        set(value) = prefs.edit().putFloat("hd2d_water_fx", value.coerceIn(0f, 1f)).apply()
+
     fun applyHd2dPreset(preset: Hd2dPreset) {
         prefs.edit()
             .putString("hd2d_preset_id", preset.id)
@@ -204,6 +223,8 @@ class AppPreferences(context: Context) {
             .putFloat("hd2d_bloom", preset.bloom)
             .putFloat("hd2d_lighting", preset.lighting)
             .putFloat("hd2d_diorama_tilt", preset.tilt)
+            .putFloat("hd2d_dynamic_lights", preset.dynamicLights)
+            .putFloat("hd2d_water_fx", preset.waterFx)
             .apply()
     }
 

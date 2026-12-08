@@ -18,6 +18,8 @@ struct Hd2dRenderConfig {
     float bloomStrength = 0.42f;
     float lightStrength = 0.50f;
     float dioramaTilt = 0.22f;
+    float dynamicLightStrength = 0.72f;
+    float waterFxStrength = 0.75f;
 };
 
 class GbaRenderer {
@@ -94,6 +96,8 @@ private:
 
     // HD-2D GL resources
     std::array<GLuint, Hd2dLayerFrame::kMaxPlanes> layerTex_{};
+    std::array<GLuint, Hd2dLayerFrame::kMaxPlanes> layerMaskTex_{};
+    GLuint fallbackMaskTex_ = 0;
     GLuint hd2dSceneTex_ = 0;
     GLuint hd2dMetaTex_ = 0;
     GLuint hd2dSceneFbo_ = 0;

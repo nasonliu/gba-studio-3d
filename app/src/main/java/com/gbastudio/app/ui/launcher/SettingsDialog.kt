@@ -92,6 +92,7 @@ import com.gbastudio.app.engine.ShaderPreviewGenerator
 import com.gbastudio.app.input.GamepadMapper
 import com.gbastudio.app.input.HotkeyAction
 import com.gbastudio.app.input.HotkeyManager
+import com.gbastudio.app.input.MotionTiltSolver
 import com.gbastudio.app.ui.components.KeycapLegend
 import com.gbastudio.app.ui.components.MuseumTheme
 import java.io.File
@@ -171,6 +172,7 @@ fun SettingsDialog(
     var gyroSensitivity by remember { mutableFloatStateOf(prefs.gyroSensitivity) }
     var gyroInvertZ by remember { mutableStateOf(prefs.gyroInvertZ) }
     var rumbleEnabled by remember { mutableStateOf(prefs.rumbleEnabled) }
+    var adaptiveHapticsEnabled by remember { mutableStateOf(prefs.adaptiveHapticsEnabled) }
     var uiSfx by remember { mutableStateOf(prefs.uiSfxEnabled) }
     var previewAudio by remember { mutableStateOf(prefs.previewVideoAudioEnabled) }
     var capturingDirectAction by remember { mutableStateOf<HotkeyAction?>(null) }
@@ -553,13 +555,18 @@ fun SettingsDialog(
         // 13: gyroSensitivity
         SettingsRowController(
             onStep = { d ->
-                gyroSensitivity = (gyroSensitivity + d * 0.10f).coerceIn(0.4f, 2.5f)
+                gyroSensitivity = (gyroSensitivity + d * 0.05f).coerceIn(MotionTiltSolver.MIN_GYRO_SENSITIVITY, MotionTiltSolver.MAX_GYRO_SENSITIVITY)
                 prefs.gyroSensitivity = gyroSensitivity
             },
             onSecondary = {
                 gyroSensitivity = 1.0f
                 prefs.gyroSensitivity = 1.0f
             }
+        ),
+        // 14: adaptiveHapticsEnabled
+        SettingsRowController(
+            onStep = { adaptiveHapticsEnabled = !adaptiveHapticsEnabled; prefs.adaptiveHapticsEnabled = adaptiveHapticsEnabled },
+            onConfirm = { adaptiveHapticsEnabled = !adaptiveHapticsEnabled; prefs.adaptiveHapticsEnabled = adaptiveHapticsEnabled }
         )
     )
 
@@ -1546,16 +1553,25 @@ fun SettingsDialog(
                                 // 13: Gyro Sensitivity
                                 item {
                                     FocusableSettingCard(focused = focusedRowIndex == 13, onFocusTap = { focusedRowIndex = 13 }) {
-                                        Text("陀螺仪旋转灵敏度（←→ ±10% · X 重置 100%）: ${(gyroSensitivity * 100).toInt()}%", color = palette.textSecondary, fontSize = 11.sp)
+                                        Text("陀螺仪旋转灵敏度（←→ ±5% · X 重置 100%）: ${(gyroSensitivity * 100).toInt()}%", color = palette.textSecondary, fontSize = 11.sp)
                                         Slider(
                                             value = gyroSensitivity,
                                             onValueChange = {
                                                 focusedRowIndex = 13
-                                                gyroSensitivity = it.coerceIn(0.4f, 2.5f)
+                                                gyroSensitivity = it.coerceIn(MotionTiltSolver.MIN_GYRO_SENSITIVITY, MotionTiltSolver.MAX_GYRO_SENSITIVITY)
                                                 prefs.gyroSensitivity = gyroSensitivity
                                             },
-                                            valueRange = 0.4f..2.5f
+                                            valueRange = MotionTiltSolver.MIN_GYRO_SENSITIVITY..MotionTiltSolver.MAX_GYRO_SENSITIVITY
                                         )
+                                    }
+                                }
+
+                                // 14: Universal Adaptive HD Haptics Enable
+                                item {
+                                    FocusableSettingCard(focused = focusedRowIndex == 14, onFocusTap = { focusedRowIndex = 14 }) {
+                                        ToggleRow("全游戏自适应 HD 震动（震屏 / 受击闪白 / 爆炸音合成震动）", adaptiveHapticsEnabled) {
+                                            focusedRowIndex = 14; adaptiveHapticsEnabled = it; prefs.adaptiveHapticsEnabled = it
+                                        }
                                     }
                                 }
                             }

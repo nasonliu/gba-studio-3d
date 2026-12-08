@@ -143,12 +143,23 @@ void LibretroCore::setSensorValues(
 }
 
 int32_t LibretroCore::consumeRumblePacked() {
-    if (!rumbleDirty_.exchange(false, std::memory_order_acq_rel)) {
-        return -1;
+    if (rumbleDirty_.exchange(false, std::memory_order_acq_rel)) {
+        nativeRumbleCartSeen_.store(true, std::memory_order_relaxed);
+        adaptiveHaptics_.setNativeRumbleActive(true);
+        uint32_t strong8 = static_cast<uint32_t>(rumbleStrong_.load(std::memory_order_relaxed)) >> 8;
+        uint32_t weak8 = static_cast<uint32_t>(rumbleWeak_.load(std::memory_order_relaxed)) >> 8;
+        return static_cast<int32_t>((0u << 24) | (180u << 16) | ((strong8 & 0xFFu) << 8) | (weak8 & 0xFFu));
     }
-    uint32_t strong = rumbleStrong_.load(std::memory_order_relaxed);
-    uint32_t weak = rumbleWeak_.load(std::memory_order_relaxed);
-    return static_cast<int32_t>((strong << 16) | (weak & 0xFFFFu));
+    uint32_t adaptive = pendingAdaptivePulse_.exchange(0u, std::memory_order_acq_rel);
+    if (adaptive != 0u) {
+        return static_cast<int32_t>(adaptive);
+    }
+    return -1;
+}
+
+void LibretroCore::setAdaptiveHapticsConfig(bool enabled, float intensity, bool suppressForNativeCart) {
+    bool effectiveSuppress = suppressForNativeCart || nativeRumbleCartSeen_.load(std::memory_order_relaxed);
+    adaptiveHaptics_.setConfig(enabled, intensity, effectiveSuppress);
 }
 
 void LibretroCore::setHd2dEnabled(bool enabled) {
@@ -266,7 +277,10 @@ void LibretroCore::resetSensorAndLayerStateLocked() {
     }
     rumbleStrong_.store(0, std::memory_order_relaxed);
     rumbleWeak_.store(0, std::memory_order_relaxed);
-    rumbleDirty_.store(true, std::memory_order_release);
+    rumbleDirty_.store(false, std::memory_order_relaxed);
+    nativeRumbleCartSeen_.store(false, std::memory_order_relaxed);
+    pendingAdaptivePulse_.store(0, std::memory_order_relaxed);
+    adaptiveHaptics_.reset();
 }
 
 void LibretroCore::extractHd2dLayersLocked() {
@@ -299,9 +313,10 @@ void LibretroCore::extractHd2dLayersLocked() {
             latestLayersFrameId_ = fid;
         }
         if (diag.multiLayerActive != prevActive || diag.bgMode != prevMode) {
-            ALOGI("HD-2D multi-layer=%d mode=%d bgs=%d oam=%d planes=%d err=%.1f match=%.0f%%",
+            ALOGI("HD-2D multi-layer=%d mode=%d bgs=%d oam=%d planes=%d lights=%d water=%d err=%.1f match=%.0f%%",
                   diag.multiLayerActive ? 1 : 0, diag.bgMode, diag.activeBgCount,
-                  diag.activeOamBuckets, diag.planeCount, diag.avgError, diag.matchRatio * 100.0f);
+                  diag.activeOamBuckets, diag.planeCount, diag.activeLightCount,
+                  diag.waterDetected ? 1 : 0, diag.avgError, diag.matchRatio * 100.0f);
         }
         hd2dMultiLayerActive_.store(diag.multiLayerActive, std::memory_order_relaxed);
     }
@@ -495,6 +510,18 @@ bool LibretroCore::runFrame(bool allowRunAhead) {
     const bool produced = (frameCounter_ != before);
     if (produced) {
         extractHd2dLayersLocked();
+        const HapticPulseEvent pulse = adaptiveHaptics_.stepFrame(ppuMem_);
+        if (pulse.triggered) {
+            uint32_t encoded = (1u << 24) |
+                               (static_cast<uint32_t>(pulse.durationMs) << 16) |
+                               (static_cast<uint32_t>(pulse.strength) << 8) |
+                               static_cast<uint32_t>(pulse.strength);
+            uint32_t prev = pendingAdaptivePulse_.load(std::memory_order_relaxed);
+            uint32_t prevStrength = (prev >> 8) & 0xFFu;
+            if (prev == 0u || static_cast<uint32_t>(pulse.strength) >= prevStrength) {
+                pendingAdaptivePulse_.store(encoded, std::memory_order_release);
+            }
+        }
     }
 
     return produced;
@@ -1034,7 +1061,8 @@ bool LibretroCore::handleEnv(unsigned cmd, void* data) {
                         }
                     }
                 }
-                ALOGI("Captured GBA PPU memory maps: valid=%d", ppuMem_.valid() ? 1 : 0);
+                ALOGI("Captured GBA PPU memory maps: valid=%d ioLen=%zu",
+                      ppuMem_.valid() ? 1 : 0, ppuMem_.ioLen);
             }
             return true;
         }
@@ -1152,7 +1180,10 @@ void LibretroCore::handleVideo(const void* data, unsigned width, unsigned height
 
 void LibretroCore::handleAudioBatch(const int16_t* data, size_t frames) {
     if (suppressAudio_) return;
-    if (audioEngine_ && data && frames > 0) {
-        audioEngine_->pushFrames(data, frames);
+    if (data && frames > 0) {
+        adaptiveHaptics_.ingestAudioBatch(data, frames, sampleRate_);
+        if (audioEngine_) {
+            audioEngine_->pushFrames(data, frames);
+        }
     }
 }

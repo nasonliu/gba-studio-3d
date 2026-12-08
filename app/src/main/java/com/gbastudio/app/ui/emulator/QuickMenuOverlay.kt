@@ -70,6 +70,7 @@ import com.gbastudio.app.engine.ViewportRect
 import com.gbastudio.app.input.GamepadMapper
 import com.gbastudio.app.input.HotkeyAction
 import com.gbastudio.app.input.MotionCartridgeType
+import com.gbastudio.app.input.MotionTiltSolver
 import com.gbastudio.app.ui.launcher.SelectChip
 
 @Composable
@@ -95,6 +96,8 @@ fun QuickMenuOverlay(
     hd2dBloom: Float,
     hd2dLighting: Float,
     hd2dDioramaTilt: Float,
+    hd2dDynamicLights: Float,
+    hd2dWaterFx: Float,
     hd2dMultiLayerActive: Boolean,
     hd2dDebugSummary: String,
     liveCameraTilt: Pair<Float, Float>,
@@ -105,6 +108,8 @@ fun QuickMenuOverlay(
     gyroSensitivity: Float,
     gyroInvertZ: Boolean,
     rumbleEnabled: Boolean,
+    adaptiveHapticsEnabled: Boolean,
+    adaptiveHapticsIntensity: Float,
     isKonkrPocketAdvance: Boolean,
     activeSection: Int,
     menuCursor: Int,
@@ -118,8 +123,9 @@ fun QuickMenuOverlay(
     onBezelChanged: (Int) -> Unit,
     onScalingModeChanged: (ScalingMode) -> Unit,
     onHd2dPresetSelected: (Hd2dPreset) -> Unit,
-    onHd2dSlidersChanged: (Float, Float, Float, Float, Float) -> Unit,
+    onHd2dSlidersChanged: (Float, Float, Float, Float, Float, Float, Float) -> Unit,
     onGyroConfigChanged: (Boolean, Float, Boolean, Boolean) -> Unit,
+    onAdaptiveHapticsChanged: (Boolean, Float) -> Unit,
     onRecenterGyro: () -> Unit,
     onAutoApplyCheatsChanged: (Boolean) -> Unit,
     onKeepSramChanged: (Boolean) -> Unit,
@@ -355,7 +361,7 @@ fun QuickMenuOverlay(
                     2 -> {
                         val hdListState = rememberLazyListState()
                         LaunchedEffect(menuCursor) {
-                            hdListState.animateScrollToItem(menuCursor.coerceIn(0, 9))
+                            hdListState.animateScrollToItem(menuCursor.coerceIn(0, 13))
                         }
                         val presetOptions = remember {
                             listOf(Hd2dPreset.OFF, Hd2dPreset.STANDARD, Hd2dPreset.DIORAMA, Hd2dPreset.CINEMA)
@@ -423,7 +429,7 @@ fun QuickMenuOverlay(
                                     label = "卷轴视差透视深度 (多图层立体间距): ${(hd2dParallax * 100).toInt()}%",
                                     value = hd2dParallax,
                                     range = 0f..1f
-                                ) { onHd2dSlidersChanged(it, hd2dBlur, hd2dBloom, hd2dLighting, hd2dDioramaTilt) }
+                                ) { onHd2dSlidersChanged(it, hd2dBlur, hd2dBloom, hd2dLighting, hd2dDioramaTilt, hd2dDynamicLights, hd2dWaterFx) }
                             }
                             // 2: Bokeh DoF Blur
                             item {
@@ -432,7 +438,7 @@ fun QuickMenuOverlay(
                                     label = "景深虚化 / 移轴散景模糊 (HUD 锐利保护): ${(hd2dBlur * 100).toInt()}%",
                                     value = hd2dBlur,
                                     range = 0f..1f
-                                ) { onHd2dSlidersChanged(hd2dParallax, it, hd2dBloom, hd2dLighting, hd2dDioramaTilt) }
+                                ) { onHd2dSlidersChanged(hd2dParallax, it, hd2dBloom, hd2dLighting, hd2dDioramaTilt, hd2dDynamicLights, hd2dWaterFx) }
                             }
                             // 3: HDR Bloom
                             item {
@@ -441,7 +447,7 @@ fun QuickMenuOverlay(
                                     label = "高动态光晕 Bloom (技能/水面/天空发光): ${(hd2dBloom * 100).toInt()}%",
                                     value = hd2dBloom,
                                     range = 0f..1f
-                                ) { onHd2dSlidersChanged(hd2dParallax, hd2dBlur, it, hd2dLighting, hd2dDioramaTilt) }
+                                ) { onHd2dSlidersChanged(hd2dParallax, hd2dBlur, it, hd2dLighting, hd2dDioramaTilt, hd2dDynamicLights, hd2dWaterFx) }
                             }
                             // 4: Volumetric Sunlight & Atmosphere
                             item {
@@ -450,49 +456,84 @@ fun QuickMenuOverlay(
                                     label = "体积阳光束 / 空气雾气与暗角光影: ${(hd2dLighting * 100).toInt()}%",
                                     value = hd2dLighting,
                                     range = 0f..1f
-                                ) { onHd2dSlidersChanged(hd2dParallax, hd2dBlur, hd2dBloom, it, hd2dDioramaTilt) }
+                                ) { onHd2dSlidersChanged(hd2dParallax, hd2dBlur, hd2dBloom, it, hd2dDioramaTilt, hd2dDynamicLights, hd2dWaterFx) }
                             }
-                            // 5: Diorama tilt
+                            // 5: PPU Dynamic Point Lights + Pseudo-Normal Bump Lighting
                             item {
                                 QuickHd2dSliderCard(
                                     focused = menuCursor == 5,
+                                    label = "PPU 动态点光源与砖石法线立体光影: ${(hd2dDynamicLights * 100).toInt()}%",
+                                    value = hd2dDynamicLights,
+                                    range = 0f..1f
+                                ) { onHd2dSlidersChanged(hd2dParallax, hd2dBlur, hd2dBloom, hd2dLighting, hd2dDioramaTilt, it, hd2dWaterFx) }
+                            }
+                            // 6: Auto Water/Lava Shimmer & Fresnel Reflection
+                            item {
+                                QuickHd2dSliderCard(
+                                    focused = menuCursor == 6,
+                                    label = "自动水面/熔岩识别与波纹倒影: ${(hd2dWaterFx * 100).toInt()}%",
+                                    value = hd2dWaterFx,
+                                    range = 0f..1f
+                                ) { onHd2dSlidersChanged(hd2dParallax, hd2dBlur, hd2dBloom, hd2dLighting, hd2dDioramaTilt, hd2dDynamicLights, it) }
+                            }
+                            // 7: Diorama tilt
+                            item {
+                                QuickHd2dSliderCard(
+                                    focused = menuCursor == 7,
                                     label = "沙盘俯仰微倾角度: ${(hd2dDioramaTilt * 100).toInt()}%",
                                     value = hd2dDioramaTilt,
                                     range = 0f..1f
-                                ) { onHd2dSlidersChanged(hd2dParallax, hd2dBlur, hd2dBloom, hd2dLighting, it) }
+                                ) { onHd2dSlidersChanged(hd2dParallax, hd2dBlur, hd2dBloom, hd2dLighting, it, hd2dDynamicLights, hd2dWaterFx) }
                             }
-                            // 6: Gyroscope enable
+                            // 8: Gyroscope enable
                             item {
                                 QuickHd2dToggleCard(
-                                    focused = menuCursor == 6,
+                                    focused = menuCursor == 8,
                                     label = "启用卡带体感与陀螺仪输入（转转瓦力欧 / 万有引力耀西）",
                                     checked = gyroEnabled
                                 ) { onGyroConfigChanged(it, gyroSensitivity, gyroInvertZ, rumbleEnabled) }
                             }
-                            // 7: Gyroscope sensitivity
+                            // 9: Gyroscope sensitivity
                             item {
                                 QuickHd2dSliderCard(
-                                    focused = menuCursor == 7,
+                                    focused = menuCursor == 9,
                                     label = "陀螺仪旋转灵敏度（转转瓦力欧）: ${(gyroSensitivity * 100).toInt()}%",
                                     value = gyroSensitivity,
-                                    range = 0.4f..2.5f
+                                    range = MotionTiltSolver.MIN_GYRO_SENSITIVITY..MotionTiltSolver.MAX_GYRO_SENSITIVITY
                                 ) { onGyroConfigChanged(gyroEnabled, it, gyroInvertZ, rumbleEnabled) }
                             }
-                            // 8: Invert gyro Z axis
+                            // 10: Invert gyro Z axis
                             item {
                                 QuickHd2dToggleCard(
-                                    focused = menuCursor == 8,
+                                    focused = menuCursor == 10,
                                     label = "反转卡带陀螺仪左右旋转方向",
                                     checked = gyroInvertZ
                                 ) { onGyroConfigChanged(gyroEnabled, gyroSensitivity, it, rumbleEnabled) }
                             }
-                            // 9: Cartridge rumble motor
+                            // 11: Cartridge rumble motor
                             item {
                                 QuickHd2dToggleCard(
-                                    focused = menuCursor == 9,
+                                    focused = menuCursor == 11,
                                     label = "启用硬件震动马达反馈（转转瓦力欧 / 钻头小子）",
                                     checked = rumbleEnabled
                                 ) { onGyroConfigChanged(gyroEnabled, gyroSensitivity, gyroInvertZ, it) }
+                            }
+                            // 12: Universal Adaptive HD Haptics
+                            item {
+                                QuickHd2dToggleCard(
+                                    focused = menuCursor == 12,
+                                    label = "全游戏自适应 HD 震动（震屏 / 受击闪白 / 爆炸音自动震动）",
+                                    checked = adaptiveHapticsEnabled
+                                ) { onAdaptiveHapticsChanged(it, adaptiveHapticsIntensity) }
+                            }
+                            // 13: Adaptive HD Haptics intensity
+                            item {
+                                QuickHd2dSliderCard(
+                                    focused = menuCursor == 13,
+                                    label = "自适应 HD 震动强度: ${(adaptiveHapticsIntensity * 100).toInt()}%",
+                                    value = adaptiveHapticsIntensity,
+                                    range = 0.2f..1.0f
+                                ) { onAdaptiveHapticsChanged(adaptiveHapticsEnabled, it) }
                             }
                         }
                     }

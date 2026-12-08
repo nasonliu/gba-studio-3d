@@ -10,9 +10,13 @@ uniform vec2 uTexelSize;
 uniform float uBlurStrength;
 uniform float uBloomStrength;
 uniform float uLightStrength;
+uniform float uDynamicLightStrength;
 uniform float uMultiLayer;
 uniform vec2 uCameraTilt;
 uniform float uTime;
+uniform int uLightCount;
+uniform vec4 uLightPosRad[6];
+uniform vec4 uLightColInt[6];
 
 layout(location = 0) out vec4 fragColor;
 
@@ -67,6 +71,24 @@ void main() {
     vec3 bloom = texture(uBloomTex, vTexCoord).rgb;
     float bloomAmt = clamp(uBloomStrength, 0.0, 1.2) * 0.78;
     col = 1.0 - (1.0 - col) * (1.0 - clamp(bloom * bloomAmt, 0.0, 0.95));
+
+    // Soft atmospheric air scattering halo around active PPU point lights
+    if (uDynamicLightStrength > 0.01 && uLightCount > 0 && hudProtect > 0.01) {
+        vec3 halo = vec3(0.0);
+        for (int i = 0; i < 6; ++i) {
+            if (i >= uLightCount) break;
+            vec4 posRad = uLightPosRad[i];
+            vec4 colInt = uLightColInt[i];
+            vec2 dxy = (vTexCoord - posRad.xy) * vec2(1.5, 1.0);
+            float dist = length(dxy);
+            float haloRad = max(posRad.w * 0.95, 0.08);
+            if (dist < haloRad) {
+                float k = pow(1.0 - dist / haloRad, 2.2) * colInt.w;
+                halo += colInt.rgb * k;
+            }
+        }
+        col += halo * hudProtect * clamp(uDynamicLightStrength, 0.0, 1.2) * 0.16;
+    }
 
     // Gyro-reactive soft atmospheric directional volumetric sunlight (zero harsh starburst spokes)
     if (uLightStrength > 0.01) {

@@ -1,8 +1,33 @@
-# GBA Studio 3D (v1.7.0 HD-2D & Gyro)
+# GBA Studio 3D (v1.8.0 HD-2D Lights, Adaptive Haptics & Gyro)
 
 [简体中文](README.md) | **English**
 
-A native, zero-config Android GBA emulator and 3D handheld museum frontend (Kotlin + Jetpack Compose + OpenGL ES 3.0 + AAudio + Libretro C/JNI), engineered around the **KONKR Pocket Advance (`960×640` native 3:2 / 4× integer pixel grid)** while supporting modern Android phones and handhelds. Building on the v1.6.0 museum UI and photorealistic `AGB-002` cartridge showcase, **v1.7.0** introduces a **hardware PPU multi-layer HD-2D engine for all 2D GBA games**, **tilt-shift bokeh DoF / HDR Bloom / volumetric sunlight**, **full gyroscope + rumble cartridge support (with synthesized virtual Z-axis gyro for accelerometer-only devices)**, **4-stage handheld anti-jitter stabilization**, and **atomic save/load state reliability upgrades**.
+A native, zero-config Android GBA emulator and 3D handheld museum frontend (Kotlin + Jetpack Compose + OpenGL ES 3.0 + AAudio + Libretro C/JNI), engineered around the **KONKR Pocket Advance (`960×640` native 3:2 / 4× integer pixel grid)** while supporting modern Android phones and handhelds. Building on v1.7.0's hardware PPU multi-layer HD-2D parallax engine, motion controls, and 4-stage handheld stabilization, **v1.8.0** adds **PPU-driven dynamic point lights, 2.5D pseudo-normal bump relief, and automatic water/lava shimmer**, **universal adaptive HD haptics across all 3,500+ GBA games**, and **1:1 calibrated WarioWare: Twisted! gyro scaling with singularity-free accelerometer stabilization**.
+
+---
+
+## What's New in v1.8.0: PPU Dynamic Lights & Water FX, Universal Adaptive Haptics & Gyro Calibration
+
+### 1. PPU-Driven Dynamic Point Lights, 2.5D Pseudo-Normal Bump & Automatic Water/Lava Shimmer
+- **Semantic Light & Temporal Surface Mask Extraction** ([GbaLayerExtractor](app/src/main/cpp/GbaLayerExtractor.cpp)):
+  - Extracts up to 6 live point lights per frame from OAM semi-transparent/bright sprites and high-contrast BG regions (skipping HUD corners and large opaque panels, with smooth temporal tracking).
+  - Tracks BG `PRAM` entries and 2,048 32-byte `VRAM` tile hashes every 4 frames (filtering out full-screen fades and scene loads) into `288×208` `R8` surface masks that cleanly separate animated water from emissive lava while leaving static blue/teal floors untouched; `padUnpopulatedOverscanEdges()` extends borders cleanly.
+- **OpenGL ES 3.0 2.5D Lighting & Water Pipeline** ([hd2d_plane.frag](app/src/main/assets/shaders/hd2d_plane.frag), [hd2d_composite.frag](app/src/main/assets/shaders/hd2d_composite.frag), [GbaRenderer](app/src/main/cpp/GbaRenderer.cpp)):
+  - Alpha-aware 4-tap procedural pseudo-normal bump beveling, directional key-light rim highlights, up to 6 dynamic Lambertian + Blinn-Phong point lights, shoreline-safe water ripples/Fresnel/caustics, lava thermal pulse, and HUD-preserving atmospheric light halos.
+  - Adds **Dynamic Lights** and **Water/Lava FX** sliders plus live light count & water detection telemetry inside Quick Menu **`HD-2D 与体感` (HD-2D & Motion)**.
+
+### 2. Universal Adaptive HD Haptics (Works Across All 3,500+ GBA Titles)
+- **4-Signal Hardware Fusion Engine** ([GbaAdaptiveHaptics](app/src/main/cpp/GbaAdaptiveHaptics.cpp), [LibretroCore](app/src/main/cpp/LibretroCore.cpp), [EmulatorActivity](app/src/main/java/com/gbastudio/app/ui/emulator/EmulatorActivity.kt)):
+  - Combines GBA PPU `BG0..BG3` opposing screen-shake reversals (ignoring normal walking & warps), sharp `BLDY` hit-flashes, hardware PSG Channel 4 low-pitch noise triggers (`0x78`–`0x84`, guarded by `ioLen >= 0x86`), and 140Hz low-pass PCM bass transients.
+  - Shapes `26..105 ms` duration-modulated one-shot pulses with a 5-frame refractory cooldown (providing nuanced light/medium/heavy tactile punches even on motors without amplitude control), automatically yields to native cartridge rumble (*WarioWare: Twisted!*, *Drill Dozer*), and fixes a signed `jint` packing overflow in `consumeRumblePacked()` when `strong >= 32768`.
+  - Configurable live in both Settings (`CORE` tab) and Quick Menu **`HD-2D 与体感` (HD-2D & Motion)**.
+
+### 3. 1:1 Calibrated WarioWare Gyro Scaling & Singularity-Free Accelerometer Stabilization
+- **mGBA Hardcoded `-5.5e8f` Compensation & Saturation Guard** ([MotionSensorController.kt](app/src/main/java/com/gbastudio/app/input/MotionSensorController.kt)):
+  - `mGBA`'s libretro core multiplies `RETRO_SENSOR_GYROSCOPE_Z` by `-5.5e8f` before `fcvtzs` conversion (saturating `int32` ADC output past `±3.90 rad/s`), making raw `1.0× rad/s` hyper-sensitive. `MotionTiltSolver.computeCoreGyroZ()` applies `MGBA_GYRO_BASE_SCALE = 0.28f`, a soft gyro deadzone (`0.04f`), and `[-3.6f, 3.6f]` linear clamping so `100%` matches real piezoelectric cartridge rotation.
+- **Rewritten Virtual Z-Axis Gyro for Accelerometer-Only Handhelds**:
+  - Replaces raw `atan2` differentiation in `computeVirtualGyroZFromAccel()` with **shock-weighted 5.5Hz gravity pre-filtering (`shockTrust`) → regularized XY cross-product rotation delta (`dThetaPlane`) → derivative-only flat-hold wrist-roll assist (`wFlat`, zero spinning when held flat steady) → 40ms `dt`-normalized EMA & `0.14 rad/s` soft deadzone**, resetting cleanly on `recenter()` and `start()`.
+- **Finer Sensitivity Range**: Expands gyro sensitivity to **`20%–250%`** with **`±5%`** D-Pad increments across [AppPreferences.kt](app/src/main/java/com/gbastudio/app/data/AppPreferences.kt), [QuickMenuOverlay.kt](app/src/main/java/com/gbastudio/app/ui/emulator/QuickMenuOverlay.kt), and [SettingsDialog.kt](app/src/main/java/com/gbastudio/app/ui/launcher/SettingsDialog.kt).
 
 ---
 
@@ -21,7 +46,7 @@ A native, zero-config Android GBA emulator and 3D handheld museum frontend (Kotl
 
 ### 3. Gyroscope Cartridges, Virtual Z-Axis Gyro & Hardware Haptics
 - **Native Libretro Sensor & Rumble Interfaces**: [LibretroCore](app/src/main/cpp/LibretroCore.cpp) implements `RETRO_ENVIRONMENT_GET_SENSOR_INTERFACE` and `RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE`, driving Android `Vibrator` haptics.
-- **Accelerometer-Only Handheld Support (e.g. KONKR Pocket Advance)**: Using Android's 400Hz 3-axis accelerometer on devices without hardware `TYPE_GYROSCOPE`, [MotionTiltSolver](app/src/main/java/com/gbastudio/app/input/MotionSensorController.kt) synthesizes wrapped `atan2` angular velocity around the screen Z-axis (`computeVirtualGyroZFromAccel` with flat-desk roll fallback), enabling **WarioWare: Twisted!** (`RZW*`), **Yoshi's Universal Gravitation** (`KYG*`), and **Drill Dozer** (`V49*`) to play naturally with real haptics.
+- **Accelerometer-Only Handheld Support (e.g. KONKR Pocket Advance)**: Using Android's 400Hz 3-axis accelerometer on devices without hardware `TYPE_GYROSCOPE`, [MotionTiltSolver](app/src/main/java/com/gbastudio/app/input/MotionSensorController.kt) synthesizes angular velocity around the screen Z-axis (`computeVirtualGyroZFromAccel` — introduced with `atan2` unwrapping in v1.7.0 and upgraded in v1.8.0 to shock-filtered regularized cross-product tracking + 1:1 `mGBA` `-5.5e8f` calibration), enabling **WarioWare: Twisted!** (`RZW*`), **Yoshi's Universal Gravitation** (`KYG*`), and **Drill Dozer** (`V49*`) to play naturally with real haptics.
 
 ### 4. 4-Stage Handheld Stabilization & Save/Load State Upgrades
 - **4-Stage Anti-Jitter Pipeline**: [MotionSensorController.kt](app/src/main/java/com/gbastudio/app/input/MotionSensorController.kt) chains **(1) Shock-gated gravity pre-filtering** (`filterGravity` attenuating D-pad/button-tap spikes), **(2) Continuous soft deadzone** (`applySoftDeadzone`, `±1.6°` accel deadzone with zero step discontinuity), **(3) Velocity-adaptive 1€ low-pass filtering** (`OneEuroAxisFilter`), and **(4) `dt`-normalized second-stage smoothing** with slow posture baseline adaptation and auto-calibration 250ms after boot.

@@ -1,8 +1,33 @@
-# GBA Studio 3D（掌机光年 GBA · v1.7.0 HD-2D & Gyro）
+# GBA Studio 3D（掌机光年 GBA · v1.8.0 HD-2D 光影、自适应震动与体感标定）
 
 **简体中文** | [English](README_EN.md)
 
-独立原生 Android GBA 零配置 3D 掌机博物馆前端与模拟器（Kotlin + Jetpack Compose + OpenGL ES 3.0 + AAudio + Libretro C/JNI），深度适配 **KONKR Pocket Advance（攻氪 KPA · `960×640` 原生 3:2 / 4× 点对点）**。在 v1.6.0 精致博物馆界面与拟真 `AGB-002` 卡带展台基础上，v1.7.0 新增 **真 GBA 硬件 PPU 多卷轴拆解 HD-2D 景深视差引擎**、**焦外散景 / HDR 泛光 / 定向体积阳光**、**《转转瓦力欧》体感陀螺仪与马达震动反馈（含无陀螺仪掌机虚拟 Z 轴合成）**、**四级手持防抖滤波** 与 **原子级即时存/读档体验升级**。
+独立原生 Android GBA 零配置 3D 掌机博物馆前端与模拟器（Kotlin + Jetpack Compose + OpenGL ES 3.0 + AAudio + Libretro C/JNI），深度适配 **KONKR Pocket Advance（攻氪 KPA · `960×640` 原生 3:2 / 4× 点对点）**。在 v1.7.0 真 GBA PPU 多卷轴 HD-2D 景深引擎、体感陀螺仪与四级手持防抖基础上，**v1.8.0** 新增 **PPU 驱动动态点光源与 2.5D 伪法线凹凸照明 / 自动水面熔岩反光**、**全 3,500+ GBA 游戏通用自适应 HD 震动**，以及 **《转转瓦力欧》陀螺仪 1:1 实机标定与无奇点加速计防抖**。
+
+---
+
+## v1.8.0 核心新增：PPU 动态点光源与水面、全游戏自适应震动、瓦力欧体感 1:1 标定
+
+### 1. PPU 驱动动态点光源 + 程序化 2.5D 伪法线凹凸 + 自动水面/岩浆反光
+- **PPU 语义光源与时序动态遮罩**（[GbaLayerExtractor](app/src/main/cpp/GbaLayerExtractor.cpp)）：
+  - 实时从 OAM 半透明/高亮精灵与 BG 高对比光源区域提取最多 6 盏动态点光源（自动跳过四角 HUD 与大面积不透明贴图，并做平滑帧间追踪）。
+  - 每 4 帧统计 BG `PRAM` 调色板与 32-byte `VRAM` 图块哈希变化（过滤过场渐变与切图重载），生成 `288×208` `R8` 材质遮罩，自动区分 **动态水面** 与 **熔岩/自发光区域**，静态蓝绿色地毯与墙壁绝不误起波纹；`padUnpopulatedOverscanEdges()` 同步外扩遮罩边界避免过扫假水波。
+- **OpenGL ES 3.0 2.5D 光照与水波管线**（[hd2d_plane.frag](app/src/main/assets/shaders/hd2d_plane.frag)、[hd2d_composite.frag](app/src/main/assets/shaders/hd2d_composite.frag)、[GbaRenderer](app/src/main/cpp/GbaRenderer.cpp)）：
+  - Alpha 感知 4 采样程序化伪法线凹凸浮雕 + 主方向斜角高光 + 6 盏点光源 Lambert / Blinn-Phong 镜面高光 + 岸线安全水面波纹 / Fresnel / 焦散与熔岩热脉动；合成阶段叠加大气空气散射光晕并保持 HUD 锐利。
+  - 快捷菜单 **`HD-2D 与体感`** 页新增 **动态点光源强度 / 自动水面与熔岩反光** 滑块，诊断条实时汇报当前 `光源数` 与 `水面` 识别状态。
+
+### 2. 全游戏通用自适应 HD 震动（3,500+ GBA 游戏生效）
+- **四路硬件信号融合引擎**（[GbaAdaptiveHaptics](app/src/main/cpp/GbaAdaptiveHaptics.cpp)、[LibretroCore](app/src/main/cpp/LibretroCore.cpp)、[EmulatorActivity](app/src/main/java/com/gbastudio/app/ui/emulator/EmulatorActivity.kt)）：
+  - 实时融合 PPU `BG0..BG3` 反向震屏翻转（过滤正常走路与切屏跳变）、`BLDY` 瞬间高亮受击闪白、GBA PSG 声道 4 低频噪声触发（`0x78`–`0x84`，需 `ioLen >= 0x86`），以及 140Hz 一阶低通 PCM 重低音瞬态。
+  - 输出 `26..105 ms` 时长调制单次脉冲（配合 5 帧冷却不応期），完美适配无振幅分级马达的掌机并模拟轻/中/重震感；遇到原生卡带震动（《转转瓦力欧》《钻头小子》）自动让位，并修复了 `consumeRumblePacked()` 中 `strong >= 32768` 的签名整型溢出 Bug。
+  - 支持在系统设置（`CORE` 页）与游戏内快捷菜单 **`HD-2D 与体感`** 实时开关及调节自适应震动强度。
+
+### 3. 《转转瓦力欧》陀螺仪 1:1 实机标定与加速计无奇点防抖
+- **mGBA 放大率实机标定与防溢出**（[MotionSensorController.kt](app/src/main/java/com/gbastudio/app/input/MotionSensorController.kt)）：
+  - 针对 mGBA 核心内部硬编码 `-5.5e8f` 倍率（约 `±3.90 rad/s` 即触发 `int32` ADC 饱和）的问题，在 `MotionTiltSolver.computeCoreGyroZ()` 引入 `MGBA_GYRO_BASE_SCALE = 0.28f` 标定系数、软死区（`0.04f`）与 `[-3.6f, 3.6f]` 线性限幅，让 `100%` 默认灵敏度还原原版 GBA 卡带压电陀螺仪手感。
+- **加速计无物理陀螺仪掌机虚拟陀螺仪重构**：
+  - 将 `computeVirtualGyroZFromAccel()` 升级为 **抗按键冲击 5.5Hz 重力预滤波（`shockTrust`） → 无 `atan2` 跨界跳变的正规化平面叉积差分（`dThetaPlane`） → 平放桌面仅响应转动变化率的防自转手腕辅助（`wFlat`） → 40ms 时间步长无关 EMA 与 `0.14 rad/s` 软死区**，并在 `recenter()` 与唤醒恢复时清零状态；手持静止不乱转、小幅微调线性跟手、急转不饱和。
+- **精细调参范围**：将 **陀螺仪旋转灵敏度** 滑块范围扩展为 **`20%–250%`**、十字键步进精细化为 **`±5%`**（[AppPreferences.kt](app/src/main/java/com/gbastudio/app/data/AppPreferences.kt)、[QuickMenuOverlay.kt](app/src/main/java/com/gbastudio/app/ui/emulator/QuickMenuOverlay.kt)、[SettingsDialog.kt](app/src/main/java/com/gbastudio/app/ui/launcher/SettingsDialog.kt)）。
 
 ---
 
@@ -21,7 +46,7 @@
 
 ### 3. 《转转瓦力欧》体感陀螺仪、虚拟陀螺仪合成与震动马达
 - **原生体感与震动接口**：[LibretroCore](app/src/main/cpp/LibretroCore.cpp) 完整实现 `RETRO_ENVIRONMENT_GET_SENSOR_INTERFACE`（加速度计/陀螺仪/光照）与 `RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE`（强弱双通道马达驱动系统 `Vibrator`）。
-- **KPA 无实体陀螺仪深度适配**：针对仅内置 400Hz 加速度计的 KONKR Pocket Advance，[MotionTiltSolver](app/src/main/java/com/gbastudio/app/input/MotionSensorController.kt) 通过 `computeVirtualGyroZFromAccel()` 基于 `atan2` 角度展开合成屏面 Z 轴角速度（平放桌面时自动融合 Roll 倾角），让 **《转转瓦力欧》（`RZW*`）**、**《耀西的万有引力》（`KYG*`）**、**《钻头小子》（`V49*`）** 均可在实机流畅旋转游玩并触发震动。
+- **KPA 无实体陀螺仪深度适配**：针对仅内置 400Hz 加速度计的 KONKR Pocket Advance，[MotionTiltSolver](app/src/main/java/com/gbastudio/app/input/MotionSensorController.kt) 通过 `computeVirtualGyroZFromAccel()` 合成屏面 Z 轴角速度（v1.7.0 初版采用 `atan2` 角度展开 + Roll 倾角回退；v1.8.0 已升级为抗冲击滤波 + 正规化叉积差分与 mGBA `-5.5e8f` 1:1 实机标定），让 **《转转瓦力欧》（`RZW*`）**、**《耀西的万有引力》（`KYG*`）**、**《钻头小子》（`V49*`）** 均可在实机流畅旋转游玩并触发震动。
 
 ### 4. 四级掌机手持防抖滤波与存/读档体验完善
 - **四级掌机防抖滤波**：在 [MotionSensorController.kt](app/src/main/java/com/gbastudio/app/input/MotionSensorController.kt) 串联 **线性冲击门控重力预滤波（`filterGravity` 抑制按键震动） → 连续软死区（`applySoftDeadzone`） → 速度自适应 1€ 滤波（`OneEuroAxisFilter`） → `dt` 归一化平滑输出**，加之约 12–28 秒极慢姿态自适应与游戏启动 250ms 自动居中校准，手持游玩稳如磐石、主动倾腕灵敏跟手。

@@ -32,6 +32,19 @@ struct Hd2dDiagnostics {
     float avgError = 0.0f;
     float matchRatio = 0.0f;
     bool multiLayerActive = false;
+    int activeLightCount = 0;
+    bool waterDetected = false;
+};
+
+struct Hd2dPointLight {
+    float x = 0.5f;
+    float y = 0.5f;
+    float z = 0.0f;
+    float radius = 0.25f;
+    float r = 1.0f;
+    float g = 0.85f;
+    float b = 0.65f;
+    float intensity = 0.0f;
 };
 
 struct Hd2dLayerFrame {
@@ -39,13 +52,17 @@ struct Hd2dLayerFrame {
     static constexpr uint32_t kWidth = 240 + kMargin * 2;   // 288
     static constexpr uint32_t kHeight = 160 + kMargin * 2;  // 208
     static constexpr int kMaxPlanes = 4;
+    static constexpr int kMaxLights = 6;
 
     bool useMultiLayer = false;
     int planeCount = 0;
+    int lightCount = 0;
     float planeZ[kMaxPlanes] = {-0.28f, -0.11f, 0.0f, 0.14f};
     float planeCocBias[kMaxPlanes] = {0.85f, 0.35f, 0.0f, 0.22f};
     bool planeIsHud[kMaxPlanes] = {false, false, false, false};
     std::array<std::vector<uint8_t>, kMaxPlanes> planes;
+    std::array<std::vector<uint8_t>, kMaxPlanes> surfaceMasks; // 288x208 R8: 0=matte, 1..127=lava/emissive, 128..255=water
+    std::array<Hd2dPointLight, kMaxLights> lights{};
 };
 
 class GbaLayerExtractor {
@@ -67,6 +84,7 @@ public:
     Hd2dDiagnostics lastDiagnostics() const { return lastDiag_; }
 
 private:
+    void updateTemporalAnimHeat(const GbaPpuMemoryView& mem);
     bool verifyAgainstGroundTruth(
         const Hd2dLayerFrame& frame,
         const uint8_t* groundTruthRgba,
@@ -81,4 +99,14 @@ private:
     bool activeMultiLayer_ = false;
     Hd2dDiagnostics lastDiag_{};
     std::vector<uint8_t> hudProbeBuf_;
+
+    uint16_t prevBgPram_[256] = {};
+    uint8_t pramAnimHeat_[256] = {};
+    uint32_t prevBgTileHash_[2048] = {};
+    uint8_t tileAnimHeat_[2048] = {};
+    uint32_t extractFrameIndex_ = 0;
+    bool hasPrevAnimSnapshot_ = false;
+
+    std::array<Hd2dPointLight, Hd2dLayerFrame::kMaxLights> trackedLights_{};
+    std::array<float, Hd2dLayerFrame::kMaxLights> trackedLightLife_{};
 };

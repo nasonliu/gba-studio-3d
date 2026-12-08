@@ -11,7 +11,38 @@ constexpr int kGbaH = 160;
 constexpr int kMargin = static_cast<int>(Hd2dLayerFrame::kMargin);
 constexpr int kLayerW = static_cast<int>(Hd2dLayerFrame::kWidth);
 constexpr int kLayerH = static_cast<int>(Hd2dLayerFrame::kHeight);
-constexpr size_t kLayerBytes = static_cast<size_t>(kLayerW) * kLayerH * 4;
+constexpr size_t kLayerPixels = static_cast<size_t>(kLayerW) * kLayerH;
+constexpr size_t kLayerBytes = kLayerPixels * 4;
+
+uint8_t classifyBgSurfaceMask(uint8_t r, uint8_t g, uint8_t b, bool isAnimated) {
+    if (!isAnimated) return 0;
+    int maxC = std::max({r, g, b});
+    int minC = std::min({r, g, b});
+    int sat = maxC - minC;
+    if (b >= r + 20 && (static_cast<int>(b) + g) >= static_cast<int>(r) * 2 + 24 && b >= 72 && sat >= 22) {
+        return 220; // Animated water surface
+    }
+    if (r >= 180 && static_cast<int>(r) >= static_cast<int>(b) + 80 && sat >= 68 && g >= 50) {
+        return 96; // Emissive lava / magma / fire floor
+    }
+    if ((g >= 205 || b >= 205) && sat >= 75 && (static_cast<int>(r) + g + b) >= 420) {
+        return 84; // Emissive magic / crystal floor
+    }
+    return 0;
+}
+
+inline uint32_t hash32ByteTile(const uint8_t* p) {
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < 8; ++i) {
+        uint32_t w = static_cast<uint32_t>(p[i * 4 + 0]) |
+                     (static_cast<uint32_t>(p[i * 4 + 1]) << 8) |
+                     (static_cast<uint32_t>(p[i * 4 + 2]) << 16) |
+                     (static_cast<uint32_t>(p[i * 4 + 3]) << 24);
+        h ^= w;
+        h *= 16777619u;
+    }
+    return h;
+}
 
 inline uint16_t readU16(const uint8_t* p, size_t byteOffset) {
     return static_cast<uint16_t>(p[byteOffset]) |
@@ -187,7 +218,10 @@ void renderTiledBg(
     int eva,
     int evy,
     const WindowConfig& win,
-    uint8_t* dstPlane
+    uint8_t* dstPlane,
+    uint8_t* dstMaskPlane = nullptr,
+    const uint8_t* tileAnimHeat = nullptr,
+    const uint8_t* pramAnimHeat = nullptr
 ) {
     uint16_t cnt = readU16(mem.io, static_cast<size_t>(0x08 + bg * 2));
     uint32_t charBase = ((cnt >> 2) & 0x3u) * 0x4000u;
@@ -239,11 +273,15 @@ void renderTiledBg(
 
             uint8_t colorIdx = 0;
             uint16_t bgr = 0;
+            size_t resolvedTileAddr = 0;
+            uint16_t resolvedPalIdx = 0;
             if (is8bpp) {
                 size_t tileAddr = charBase + tileNum * 64u + static_cast<size_t>(pty * 8 + px);
                 if (tileAddr >= 0x10000u) continue;
                 colorIdx = mem.vram[tileAddr];
                 if (colorIdx == 0) continue;
+                resolvedTileAddr = tileAddr;
+                resolvedPalIdx = colorIdx;
                 bgr = readU16(mem.pram, static_cast<size_t>(colorIdx) * 2u);
             } else {
                 size_t tileAddr = charBase + tileNum * 32u + static_cast<size_t>(pty * 4 + (px >> 1));
@@ -251,12 +289,23 @@ void renderTiledBg(
                 uint8_t packed = mem.vram[tileAddr];
                 colorIdx = (px & 1) ? (packed >> 4) : (packed & 0x0Fu);
                 if (colorIdx == 0) continue;
-                bgr = readU16(mem.pram, (palBank * 16u + colorIdx) * 2u);
+                resolvedTileAddr = tileAddr;
+                resolvedPalIdx = static_cast<uint16_t>(palBank * 16u + colorIdx);
+                bgr = readU16(mem.pram, static_cast<size_t>(resolvedPalIdx) * 2u);
             }
 
             uint8_t r = 0, g = 0, b = 0, a = layerAlpha;
             bgr555ToRgba(bgr, layerAlpha, fade, evy, r, g, b, a);
             compositePixelOver(rowDst + lx * 4, r, g, b, a);
+
+            if (dstMaskPlane && tileAnimHeat && pramAnimHeat) {
+                uint32_t tileSlot = static_cast<uint32_t>((resolvedTileAddr >> 5) & 2047u);
+                bool anim = (tileAnimHeat[tileSlot] >= 2) || (pramAnimHeat[resolvedPalIdx & 255u] >= 2);
+                uint8_t m = classifyBgSurfaceMask(r, g, b, anim);
+                if (a >= 192 || m > 0) {
+                    dstMaskPlane[static_cast<size_t>(ly) * kLayerW + lx] = m;
+                }
+            }
         }
     }
 }
@@ -336,7 +385,10 @@ void renderOamBucket(
     int eva,
     int evy,
     const WindowConfig& win,
-    uint8_t* dstPlane
+    uint8_t* dstPlane,
+    std::vector<Hd2dPointLight>* outCandidates = nullptr,
+    float planeZ = 0.0f,
+    bool skipHudEdges = true
 ) {
     int objFade = ((firstTargetMask & (1u << 4)) != 0) ? bldMode : 0;
 
@@ -411,6 +463,12 @@ void renderOamBucket(
         int halfH = hPx >> 1;
         int tilesW = wPx >> 3;
 
+        int opaqueCount = 0;
+        int emissiveCount = 0;
+        uint64_t lumaSum = 0;
+        uint64_t wSumR = 0, wSumG = 0, wSumB = 0;
+        uint64_t totalR = 0, totalG = 0, totalB = 0;
+
         for (int ly = yStart; ly < yEnd; ++ly) {
             int localY = ly - dstY0;
             uint8_t* rowDst = dstPlane + static_cast<size_t>(ly) * kLayerW * 4;
@@ -472,7 +530,64 @@ void renderOamBucket(
                 uint8_t r = 0, g = 0, b = 0, a = spriteAlpha;
                 bgr555ToRgba(bgr, spriteAlpha, objFade, evy, r, g, b, a);
                 compositePixelOver(rowDst + lx * 4, r, g, b, a);
+
+                if (outCandidates) {
+                    int maxC = std::max({r, g, b});
+                    int minC = std::min({r, g, b});
+                    int sat = maxC - minC;
+                    int luma = (77 * r + 150 * g + 29 * b) >> 8;
+                    opaqueCount++;
+                    lumaSum += static_cast<uint64_t>(luma);
+                    totalR += r;
+                    totalG += g;
+                    totalB += b;
+                    if ((maxC >= 220 && sat >= 78) || (objMode == 1u && luma >= 135)) {
+                        emissiveCount++;
+                        wSumR += r;
+                        wSumG += g;
+                        wSumB += b;
+                    }
+                }
             }
+        }
+
+        if (outCandidates && opaqueCount >= 10) {
+            bool isHudEdge = skipHudEdges && (objMode == 0u) &&
+                ((sx < 54 && sy < 28) || (sx > 170 && sy < 40) || (sx > 180 && sy > 134));
+            bool tooLargeOpaque = (boxW * boxH > 1800 && objMode == 0u);
+            if (isHudEdge || tooLargeOpaque) continue;
+
+            int avgLuma = static_cast<int>(lumaSum / static_cast<uint64_t>(opaqueCount));
+            bool qualifies = (objMode == 1u && avgLuma >= 120) ||
+                             (emissiveCount * 5 >= opaqueCount && avgLuma >= 150);
+            if (!qualifies) continue;
+
+            float cx = (static_cast<float>(sx) + static_cast<float>(boxW) * 0.5f) / static_cast<float>(kGbaW);
+            float cy = (static_cast<float>(sy) + static_cast<float>(boxH) * 0.5f) / static_cast<float>(kGbaH);
+            if (cx < -0.05f || cx > 1.05f || cy < -0.05f || cy > 1.05f) continue;
+
+            double denom = emissiveCount > 0 ? static_cast<double>(emissiveCount) : static_cast<double>(opaqueCount);
+            float cr = static_cast<float>((emissiveCount > 0 ? wSumR : totalR) / (denom * 255.0));
+            float cg = static_cast<float>((emissiveCount > 0 ? wSumG : totalG) / (denom * 255.0));
+            float cb = static_cast<float>((emissiveCount > 0 ? wSumB : totalB) / (denom * 255.0));
+            float cMax = std::max({cr, cg, cb, 0.001f});
+            cr /= cMax;
+            cg /= cMax;
+            cb /= cMax;
+
+            float frac = static_cast<float>(emissiveCount) / static_cast<float>(opaqueCount);
+            float baseInt = (objMode == 1u ? 0.65f : 0.48f) + frac * 0.45f;
+
+            Hd2dPointLight pt;
+            pt.x = std::clamp(cx, 0.0f, 1.0f);
+            pt.y = std::clamp(1.0f - cy, 0.0f, 1.0f);
+            pt.z = planeZ;
+            pt.radius = std::clamp(0.18f + std::sqrt(static_cast<float>(boxW * boxH)) / 140.0f, 0.20f, 0.42f);
+            pt.r = cr;
+            pt.g = cg;
+            pt.b = cb;
+            pt.intensity = std::clamp(baseInt * (static_cast<float>(avgLuma) / 235.0f), 0.35f, 1.05f);
+            outCandidates->push_back(pt);
         }
     }
 }
@@ -497,7 +612,7 @@ bool isHudOverlayPlane(const uint8_t* rgbaPlane) {
     return coverage < 0.36f && edgeFraction >= 0.60f;
 }
 
-void padUnpopulatedOverscanEdges(uint8_t* plane) {
+void padUnpopulatedOverscanEdges(uint8_t* plane, uint8_t* maskPlane = nullptr) {
     constexpr int xMin = kMargin;
     constexpr int xMax = kMargin + kGbaW - 1;
     constexpr int yMin = kMargin;
@@ -536,7 +651,10 @@ void padUnpopulatedOverscanEdges(uint8_t* plane) {
             if (src[3] == 0) continue;
             for (int x = 0; x < xMin; ++x) {
                 uint8_t* dst = plane + (static_cast<size_t>(y) * kLayerW + x) * 4u;
-                if (dst[3] == 0) std::memcpy(dst, src, 4);
+                if (dst[3] == 0) {
+                    std::memcpy(dst, src, 4);
+                    if (maskPlane) maskPlane[static_cast<size_t>(y) * kLayerW + x] = 0;
+                }
             }
         }
     }
@@ -546,7 +664,10 @@ void padUnpopulatedOverscanEdges(uint8_t* plane) {
             if (src[3] == 0) continue;
             for (int x = xMax + 1; x < kLayerW; ++x) {
                 uint8_t* dst = plane + (static_cast<size_t>(y) * kLayerW + x) * 4u;
-                if (dst[3] == 0) std::memcpy(dst, src, 4);
+                if (dst[3] == 0) {
+                    std::memcpy(dst, src, 4);
+                    if (maskPlane) maskPlane[static_cast<size_t>(y) * kLayerW + x] = 0;
+                }
             }
         }
     }
@@ -557,6 +678,7 @@ void padUnpopulatedOverscanEdges(uint8_t* plane) {
             for (int x = 0; x < kLayerW; ++x) {
                 if (dstRow[x * 4 + 3] == 0 && srcRow[x * 4 + 3] > 0) {
                     std::memcpy(dstRow + x * 4, srcRow + x * 4, 4);
+                    if (maskPlane) maskPlane[static_cast<size_t>(y) * kLayerW + x] = 0;
                 }
             }
         }
@@ -568,7 +690,117 @@ void padUnpopulatedOverscanEdges(uint8_t* plane) {
             for (int x = 0; x < kLayerW; ++x) {
                 if (dstRow[x * 4 + 3] == 0 && srcRow[x * 4 + 3] > 0) {
                     std::memcpy(dstRow + x * 4, srcRow + x * 4, 4);
+                    if (maskPlane) maskPlane[static_cast<size_t>(y) * kLayerW + x] = 0;
                 }
+            }
+        }
+    }
+}
+
+void extractBgLightCandidates(
+    const Hd2dLayerFrame& frame,
+    int planeCount,
+    std::vector<Hd2dPointLight>& outCandidates
+) {
+    constexpr int kCols = 15;
+    constexpr int kRows = 10;
+    constexpr int kCell = 16;
+
+    for (int p = 0; p < planeCount; ++p) {
+        if (frame.planeIsHud[p]) continue;
+        const auto& rgba = frame.planes[p];
+        const auto& mask = frame.surfaceMasks[p];
+        if (rgba.size() < kLayerBytes || mask.size() < kLayerPixels) continue;
+
+        float cellLuma[kRows * kCols] = {};
+        float cellR[kRows * kCols] = {};
+        float cellG[kRows * kCols] = {};
+        float cellB[kRows * kCols] = {};
+        int cellEmissive[kRows * kCols] = {};
+
+        for (int cy = 0; cy < kRows; ++cy) {
+            for (int cx = 0; cx < kCols; ++cx) {
+                float sumL = 0.0f, sumR = 0.0f, sumG = 0.0f, sumB = 0.0f;
+                int emissiveCnt = 0;
+                int opaqueCnt = 0;
+                int y0 = cy * kCell;
+                int x0 = cx * kCell;
+                for (int dy = 1; dy < kCell; dy += 2) {
+                    int ly = y0 + dy + kMargin;
+                    const uint8_t* rowRgba = rgba.data() + static_cast<size_t>(ly) * kLayerW * 4u;
+                    const uint8_t* rowMask = mask.data() + static_cast<size_t>(ly) * kLayerW;
+                    for (int dx = 1; dx < kCell; dx += 2) {
+                        int lx = x0 + dx + kMargin;
+                        uint8_t a = rowRgba[lx * 4 + 3];
+                        if (a < 32) continue;
+                        uint8_t r = rowRgba[lx * 4 + 0];
+                        uint8_t g = rowRgba[lx * 4 + 1];
+                        uint8_t b = rowRgba[lx * 4 + 2];
+                        float luma = 0.299f * r + 0.587f * g + 0.114f * b;
+                        sumL += luma;
+                        sumR += r;
+                        sumG += g;
+                        sumB += b;
+                        opaqueCnt++;
+                        uint8_t m = rowMask[lx];
+                        if (m >= 1 && m < 128) {
+                            emissiveCnt++;
+                        }
+                    }
+                }
+                int idx = cy * kCols + cx;
+                float denom = static_cast<float>(std::max(1, opaqueCnt));
+                cellLuma[idx] = opaqueCnt >= 8 ? (sumL / denom) : 0.0f;
+                cellR[idx] = sumR / denom / 255.0f;
+                cellG[idx] = sumG / denom / 255.0f;
+                cellB[idx] = sumB / denom / 255.0f;
+                cellEmissive[idx] = emissiveCnt;
+            }
+        }
+
+        for (int cy = 0; cy < kRows; ++cy) {
+            for (int cx = 0; cx < kCols; ++cx) {
+                int idx = cy * kCols + cx;
+                float l = cellLuma[idx];
+                if (l < 130.0f && cellEmissive[idx] == 0) continue;
+
+                bool lavaHit = (cellEmissive[idx] * 5 >= 64); // >=20% of 64 sampled pixels
+                float nSum = 0.0f;
+                int nCnt = 0;
+                const int dirs[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+                for (const auto& d : dirs) {
+                    int nx = cx + d[0];
+                    int ny = cy + d[1];
+                    if (nx >= 0 && nx < kCols && ny >= 0 && ny < kRows) {
+                        nSum += cellLuma[ny * kCols + nx];
+                        nCnt++;
+                    }
+                }
+                float nAvg = nCnt > 0 ? (nSum / static_cast<float>(nCnt)) : l;
+                bool contrastLamp = (l >= 226.0f) && ((l - nAvg) >= 48.0f);
+                if (!lavaHit && !contrastLamp) continue;
+
+                float r = std::max(cellR[idx], 0.05f);
+                float g = std::max(cellG[idx], 0.05f);
+                float b = std::max(cellB[idx], 0.05f);
+                float cMax = std::max({r, g, b, 0.001f});
+                Hd2dPointLight pt;
+                pt.x = (static_cast<float>(cx) + 0.5f) / static_cast<float>(kCols);
+                pt.y = 1.0f - (static_cast<float>(cy) + 0.5f) / static_cast<float>(kRows);
+                pt.z = frame.planeZ[p];
+                pt.radius = lavaHit ? 0.30f : 0.27f;
+                if (contrastLamp && !lavaHit) {
+                    // Warm golden daylight / lantern bloom bias
+                    pt.r = std::clamp(r / cMax * 0.65f + 0.35f, 0.0f, 1.0f);
+                    pt.g = std::clamp(g / cMax * 0.65f + 0.28f, 0.0f, 1.0f);
+                    pt.b = std::clamp(b / cMax * 0.55f + 0.14f, 0.0f, 1.0f);
+                } else {
+                    pt.r = r / cMax;
+                    pt.g = g / cMax;
+                    pt.b = b / cMax;
+                }
+                pt.intensity = lavaHit ? 0.68f : std::clamp((l - nAvg) / 145.0f, 0.36f, 0.68f);
+                outCandidates.push_back(pt);
             }
         }
     }
@@ -581,6 +813,68 @@ void GbaLayerExtractor::reset() {
     badStreak_ = 0;
     activeMultiLayer_ = false;
     lastDiag_ = {};
+    std::memset(prevBgPram_, 0, sizeof(prevBgPram_));
+    std::memset(pramAnimHeat_, 0, sizeof(pramAnimHeat_));
+    std::memset(prevBgTileHash_, 0, sizeof(prevBgTileHash_));
+    std::memset(tileAnimHeat_, 0, sizeof(tileAnimHeat_));
+    extractFrameIndex_ = 0;
+    hasPrevAnimSnapshot_ = false;
+    trackedLights_ = {};
+    trackedLightLife_.fill(0.0f);
+}
+
+void GbaLayerExtractor::updateTemporalAnimHeat(const GbaPpuMemoryView& mem) {
+    extractFrameIndex_++;
+
+    // 1. Track palette-cycling entries (0..255 BG PRAM), ignoring whole-screen room fades
+    int pramDiffCount = 0;
+    uint16_t curPram[256];
+    for (int c = 0; c < 256; ++c) {
+        curPram[c] = readU16(mem.pram, static_cast<size_t>(c) * 2u);
+        if (hasPrevAnimSnapshot_ && curPram[c] != prevBgPram_[c]) {
+            pramDiffCount++;
+        }
+    }
+    if (hasPrevAnimSnapshot_ && pramDiffCount > 0 && pramDiffCount <= 44) {
+        for (int c = 0; c < 256; ++c) {
+            if (curPram[c] != prevBgPram_[c]) {
+                pramAnimHeat_[c] = static_cast<uint8_t>(std::min(24, static_cast<int>(pramAnimHeat_[c]) + 6));
+            }
+        }
+    }
+    if ((extractFrameIndex_ % 36u) == 0u) {
+        for (int c = 0; c < 256; ++c) {
+            if (pramAnimHeat_[c] > 0) pramAnimHeat_[c]--;
+        }
+    }
+    std::memcpy(prevBgPram_, curPram, sizeof(curPram));
+
+    // 2. Every 4th frame, hash all 2048 32-byte blocks of BG VRAM (water/lava tile animation)
+    if (!hasPrevAnimSnapshot_ || (extractFrameIndex_ & 3u) == 0u) {
+        uint32_t curHashes[2048];
+        int tileDiffCount = 0;
+        for (int t = 0; t < 2048; ++t) {
+            uint32_t h = hash32ByteTile(mem.vram + static_cast<size_t>(t) * 32u);
+            curHashes[t] = h;
+            if (hasPrevAnimSnapshot_ && h != prevBgTileHash_[t]) {
+                tileDiffCount++;
+            }
+        }
+        if (hasPrevAnimSnapshot_ && tileDiffCount > 0 && tileDiffCount <= 160) {
+            for (int t = 0; t < 2048; ++t) {
+                if (curHashes[t] != prevBgTileHash_[t]) {
+                    tileAnimHeat_[t] = static_cast<uint8_t>(std::min(24, static_cast<int>(tileAnimHeat_[t]) + 6));
+                }
+            }
+        }
+        std::memcpy(prevBgTileHash_, curHashes, sizeof(curHashes));
+    }
+    if ((extractFrameIndex_ % 44u) == 0u) {
+        for (int t = 0; t < 2048; ++t) {
+            if (tileAnimHeat_[t] > 0) tileAnimHeat_[t]--;
+        }
+    }
+    hasPrevAnimSnapshot_ = true;
 }
 
 void GbaLayerExtractor::extract(
@@ -603,14 +897,19 @@ void GbaLayerExtractor::extract(
         if (!activeMultiLayer_) {
             outFrame.planeCount = 0;
         }
+        outFrame.lightCount = 0;
         lastDiag_.multiLayerActive = outFrame.useMultiLayer;
         lastDiag_.planeCount = outFrame.planeCount;
+        lastDiag_.activeLightCount = 0;
+        lastDiag_.waterDetected = false;
     };
 
     if (!mem.valid() || !groundTruthRgba || gtW != kGbaW || gtH != kGbaH) {
         markInvalid();
         return;
     }
+
+    updateTemporalAnimHeat(mem);
 
     uint16_t dispcnt = readU16(mem.io, 0x00);
     int bgMode = dispcnt & 0x7;
@@ -678,27 +977,41 @@ void GbaLayerExtractor::extract(
         return;
     }
 
-    // Ensure plane buffers are allocated and zeroed
+    // Ensure plane and surface-mask buffers are allocated and zeroed
     for (int p = 0; p < Hd2dLayerFrame::kMaxPlanes; ++p) {
         if (outFrame.planes[p].size() != kLayerBytes) {
             outFrame.planes[p].assign(kLayerBytes, 0);
         } else {
             std::memset(outFrame.planes[p].data(), 0, kLayerBytes);
         }
+        if (outFrame.surfaceMasks[p].size() != kLayerPixels) {
+            outFrame.surfaceMasks[p].assign(kLayerPixels, 0);
+        } else {
+            std::memset(outFrame.surfaceMasks[p].data(), 0, kLayerPixels);
+        }
     }
 
-    // Helper to rasterize one bucket into target buffer
-    auto rasterizeBucket = [&](const DrawBucket& b, uint8_t* dst) {
+    // Helper to rasterize one bucket into target buffer (and optional mask / light candidates)
+    auto rasterizeBucket = [&](
+        const DrawBucket& b,
+        uint8_t* dst,
+        uint8_t* dstMask,
+        std::vector<Hd2dPointLight>* lightOut,
+        float planeZ,
+        bool isHudPlane
+    ) {
         if (b.kind == DrawBucket::BACKDROP) {
             renderBackdrop(mem, bldMode, firstTargetMask, evy, dst);
         } else if (b.kind == DrawBucket::BG) {
             if (bgMode == 1 && b.bgIndex == 2) {
                 renderAffineBg2(mem, bldMode, firstTargetMask, secondTargetMask, eva, evy, win, dst);
             } else {
-                renderTiledBg(mem, b.bgIndex, bldMode, firstTargetMask, secondTargetMask, eva, evy, win, dst);
+                renderTiledBg(mem, b.bgIndex, bldMode, firstTargetMask, secondTargetMask, eva, evy, win, dst,
+                              dstMask, tileAnimHeat_, pramAnimHeat_);
             }
         } else {
-            renderOamBucket(mem, b.prio, obj1D, bldMode, firstTargetMask, eva, evy, win, dst);
+            renderOamBucket(mem, b.prio, obj1D, bldMode, firstTargetMask, eva, evy, win, dst,
+                            isHudPlane ? nullptr : lightOut, planeZ, true);
         }
     };
 
@@ -723,7 +1036,7 @@ void GbaLayerExtractor::extract(
         } else {
             std::memset(hudProbeBuf_.data(), 0, kLayerBytes);
         }
-        rasterizeBucket(buckets[bucketCount - 1], hudProbeBuf_.data());
+        rasterizeBucket(buckets[bucketCount - 1], hudProbeBuf_.data(), nullptr, nullptr, 0.0f, true);
         bool edgeSparse = isHudOverlayPlane(hudProbeBuf_.data());
         topIsHud = edgeSparse || (topHofs == 0 && topVofs == 0 && otherBgScrolled);
     }
@@ -837,6 +1150,8 @@ void GbaLayerExtractor::extract(
     }
 
     // Render all buckets in strict back-to-front painter's order into their assigned plane
+    std::vector<Hd2dPointLight> lightCandidates;
+    lightCandidates.reserve(16);
     for (int i = 0; i < bucketCount; ++i) {
         int p = std::clamp(planeOfBucket[i], 0, planeCount - 1);
         if (i == bucketCount - 1 && topIsHud && !hudProbeBuf_.empty() &&
@@ -846,16 +1161,118 @@ void GbaLayerExtractor::extract(
             for (size_t px = 0; px < kLayerBytes; px += 4) {
                 compositePixelOver(dst + px, src[px + 0], src[px + 1], src[px + 2], src[px + 3]);
             }
+            if (!outFrame.planeIsHud[p]) {
+                // HUD plane won't act as water
+                std::memset(outFrame.surfaceMasks[p].data(), 0, kLayerPixels);
+            }
         } else {
-            rasterizeBucket(buckets[i], outFrame.planes[p].data());
+            uint8_t* maskPtr = outFrame.planeIsHud[p] ? nullptr : outFrame.surfaceMasks[p].data();
+            rasterizeBucket(buckets[i], outFrame.planes[p].data(), maskPtr, &lightCandidates,
+                            outFrame.planeZ[p], outFrame.planeIsHud[p]);
         }
     }
 
     for (int p = 0; p < planeCount; ++p) {
         if (!outFrame.planeIsHud[p]) {
-            padUnpopulatedOverscanEdges(outFrame.planes[p].data());
+            padUnpopulatedOverscanEdges(outFrame.planes[p].data(), outFrame.surfaceMasks[p].data());
+        } else {
+            std::memset(outFrame.surfaceMasks[p].data(), 0, kLayerPixels);
         }
     }
+
+    // Count core water pixels for diagnostics
+    int waterPixelCount = 0;
+    for (int p = 0; p < planeCount; ++p) {
+        if (outFrame.planeIsHud[p]) continue;
+        const uint8_t* mask = outFrame.surfaceMasks[p].data();
+        for (int y = kMargin; y < kMargin + kGbaH; y += 2) {
+            const uint8_t* row = mask + static_cast<size_t>(y) * kLayerW;
+            for (int x = kMargin; x < kMargin + kGbaW; x += 2) {
+                if (row[x] >= 128) waterPixelCount++;
+            }
+        }
+    }
+
+    // Append coarse BG emissive/window light pools and cluster + temporally smooth top K lights
+    extractBgLightCandidates(outFrame, planeCount, lightCandidates);
+    std::vector<Hd2dPointLight> clustered;
+    clustered.reserve(Hd2dLayerFrame::kMaxLights);
+    std::sort(lightCandidates.begin(), lightCandidates.end(),
+              [](const Hd2dPointLight& a, const Hd2dPointLight& b) { return a.intensity > b.intensity; });
+    for (const auto& c : lightCandidates) {
+        bool merged = false;
+        for (auto& existing : clustered) {
+            float dx = c.x - existing.x;
+            float dy = c.y - existing.y;
+            if ((dx * dx + dy * dy) <= (0.11f * 0.11f)) {
+                existing.radius = std::max(existing.radius, c.radius);
+                existing.intensity = std::min(1.1f, existing.intensity + c.intensity * 0.25f);
+                merged = true;
+                break;
+            }
+        }
+        if (!merged && static_cast<int>(clustered.size()) < Hd2dLayerFrame::kMaxLights) {
+            clustered.push_back(c);
+        }
+    }
+
+    bool matchedSlot[Hd2dLayerFrame::kMaxLights] = {};
+    for (const auto& c : clustered) {
+        int bestIdx = -1;
+        float bestDist2 = 0.16f * 0.16f;
+        for (int k = 0; k < Hd2dLayerFrame::kMaxLights; ++k) {
+            if (matchedSlot[k] || trackedLightLife_[k] <= 0.01f) continue;
+            float dx = c.x - trackedLights_[k].x;
+            float dy = c.y - trackedLights_[k].y;
+            float d2 = dx * dx + dy * dy;
+            if (d2 < bestDist2) {
+                bestDist2 = d2;
+                bestIdx = k;
+            }
+        }
+        if (bestIdx >= 0) {
+            matchedSlot[bestIdx] = true;
+            auto& t = trackedLights_[bestIdx];
+            t.x += (c.x - t.x) * 0.35f;
+            t.y += (c.y - t.y) * 0.35f;
+            t.z += (c.z - t.z) * 0.30f;
+            t.radius += (c.radius - t.radius) * 0.30f;
+            t.r += (c.r - t.r) * 0.28f;
+            t.g += (c.g - t.g) * 0.28f;
+            t.b += (c.b - t.b) * 0.28f;
+            t.intensity += (c.intensity - t.intensity) * 0.26f;
+            trackedLightLife_[bestIdx] = std::min(1.0f, trackedLightLife_[bestIdx] + 0.22f);
+        } else {
+            int freeIdx = -1;
+            float minLife = 2.0f;
+            for (int k = 0; k < Hd2dLayerFrame::kMaxLights; ++k) {
+                if (!matchedSlot[k] && trackedLightLife_[k] < minLife) {
+                    minLife = trackedLightLife_[k];
+                    freeIdx = k;
+                }
+            }
+            if (freeIdx >= 0) {
+                matchedSlot[freeIdx] = true;
+                trackedLights_[freeIdx] = c;
+                trackedLightLife_[freeIdx] = 0.22f;
+            }
+        }
+    }
+
+    int outLights = 0;
+    for (int k = 0; k < Hd2dLayerFrame::kMaxLights; ++k) {
+        if (!matchedSlot[k] && trackedLightLife_[k] > 0.0f) {
+            trackedLightLife_[k] = std::max(0.0f, trackedLightLife_[k] - 0.14f);
+        }
+        if (trackedLightLife_[k] > 0.04f && outLights < Hd2dLayerFrame::kMaxLights) {
+            Hd2dPointLight outPt = trackedLights_[k];
+            outPt.intensity *= trackedLightLife_[k];
+            outFrame.lights[outLights++] = outPt;
+        }
+    }
+    outFrame.lightCount = outLights;
+    lastDiag_.activeLightCount = outLights;
+    lastDiag_.waterDetected = (waterPixelCount >= 8); // sampled 2x2 step (8 samples == >=32 water pixels)
 
     outFrame.planeCount = planeCount;
     float avgErr = 0.0f;

@@ -11,7 +11,6 @@ import android.view.WindowManager
 import com.gbastudio.app.engine.NativeEngine
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.atan2
 import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.tanh
@@ -45,6 +44,26 @@ object MotionCartridgeDetector {
             return MotionCartridgeType.RUMBLE_ONLY
         }
         return MotionCartridgeType.NONE
+    }
+}
+
+data class DecodedRumblePacket(
+    val isOneShot: Boolean,
+    val durationMs: Long,
+    val strong8: Int,
+    val weak8: Int
+) {
+    val maxStrength8: Int get() = maxOf(strong8, weak8)
+}
+
+object RumblePacketCodec {
+    fun decode(packed: Int): DecodedRumblePacket? {
+        if (packed < 0) return null
+        val isOneShot = ((packed ushr 24) and 1) != 0
+        val durationMs = ((packed ushr 16) and 0xFF).coerceIn(20, 220).toLong()
+        val strong8 = (packed ushr 8) and 0xFF
+        val weak8 = packed and 0xFF
+        return DecodedRumblePacket(isOneShot, durationMs, strong8, weak8)
     }
 }
 
@@ -97,6 +116,17 @@ private data class FilteredGravity(
  * Pure Kotlin coordinate remapping, Libretro sensor math, and HD-2D gyro/tilt solver.
  */
 class MotionTiltSolver {
+    companion object {
+        const val MIN_GYRO_SENSITIVITY = 0.2f
+        const val MAX_GYRO_SENSITIVITY = 2.5f
+        /**
+         * mGBA's libretro core hardcodes `gyroZ = RETRO_SENSOR_GYROSCOPE_Z * -5.5e8f` before
+         * converting to int32 (saturating above ~3.90 rad/s). Scaling physical rad/s by 0.28
+         * keeps 100% slider near real GBA hardware speed without micro-movement over-spinning.
+         */
+        const val MGBA_GYRO_BASE_SCALE = 0.28f
+    }
+
     var rawYawAccum: Float = 0f
         private set
     var rawPitchAccum: Float = 0f
@@ -119,8 +149,13 @@ class MotionTiltSolver {
     private val yawFilter = OneEuroAxisFilter()
     private val pitchFilter = OneEuroAxisFilter()
 
-    private var hasPrevAccelAngle = false
-    private var prevAccelAngleRad = 0f
+    private var hasVgFilteredGravity = false
+    private var vgFiltGx = 0f
+    private var vgFiltGy = 0f
+    private var vgFiltGz = 0f
+    private var hasPrevVgNorm = false
+    private var prevVgNx = 0f
+    private var prevVgNy = 0f
     private var smoothVirtualGyroZ = 0f
 
     fun remapToScreen(rawX: Float, rawY: Float, rawZ: Float, displayRotation: Int): FloatArray {
@@ -133,9 +168,10 @@ class MotionTiltSolver {
     }
 
     fun computeCoreGyroZ(screenGz: Float, sensitivity: Float, invertZ: Boolean): Float {
-        val clampedSens = sensitivity.coerceIn(0.4f, 2.5f)
+        val clampedSens = sensitivity.coerceIn(MIN_GYRO_SENSITIVITY, MAX_GYRO_SENSITIVITY)
         val sign = if (invertZ) -1f else 1f
-        return screenGz * clampedSens * sign
+        val cleaned = applySoftDeadzone(screenGz, deadzone = 0.04f, knee = 0.05f)
+        return (cleaned * MGBA_GYRO_BASE_SCALE * clampedSens * sign).coerceIn(-3.6f, 3.6f)
     }
 
     fun computeCoreAccelG(screenAx: Float, screenAy: Float, screenAz: Float): FloatArray {
@@ -237,35 +273,65 @@ class MotionTiltSolver {
         return dX to dPitch
     }
 
+    private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
+        val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
     /**
      * Synthesize angular velocity around screen +Z (rad/s) for accelerometer-only devices
-     * such as KONKR Pocket Advance so WarioWare: Twisted! responds naturally to handheld rotation.
+     * such as KONKR Pocket Advance so WarioWare: Twisted! responds smoothly to deliberate
+     * turns without amplifying handheld tremor, button-tap shocks, or flat static tilt.
      */
     fun computeVirtualGyroZFromAccel(screenAx: Float, screenAy: Float, screenAz: Float, dtSec: Float): Float {
         val dt = dtSec.coerceIn(0.002f, 0.08f)
-        val planeMag = hypot(screenAx, screenAy)
-        if (planeMag >= 2.2f) {
-            val angle = atan2(screenAy.toDouble(), screenAx.toDouble()).toFloat()
-            if (!hasPrevAccelAngle) {
-                hasPrevAccelAngle = true
-                prevAccelAngleRad = angle
-                return 0f
-            }
-            var dAngle = angle - prevAccelAngleRad
-            val twoPi = (2.0 * PI).toFloat()
-            val pi = PI.toFloat()
-            while (dAngle > pi) dAngle -= twoPi
-            while (dAngle < -pi) dAngle += twoPi
-            prevAccelAngleRad = angle
+        val mag = hypot(hypot(screenAx, screenAy), screenAz)
+        if (mag < 2.0f) return 0f
 
-            val rawGz = (-dAngle / dt).coerceIn(-12f, 12f)
-            smoothVirtualGyroZ += (rawGz - smoothVirtualGyroZ) * 0.45f
+        val accelDev = abs(mag - 9.80665f)
+        val shockTrust = exp((-accelDev * 0.85f).toDouble()).toFloat().coerceIn(0.16f, 1.0f)
+        if (!hasVgFilteredGravity) {
+            hasVgFilteredGravity = true
+            vgFiltGx = screenAx
+            vgFiltGy = screenAy
+            vgFiltGz = screenAz
         } else {
-            hasPrevAccelAngle = false
-            val targetRollGz = ((-screenAx / 9.80665f) * 4.5f).coerceIn(-6f, 6f)
-            smoothVirtualGyroZ += (targetRollGz - smoothVirtualGyroZ) * 0.35f
+            val fc = 5.5f * shockTrust
+            val alphaG = (1.0 - exp((-2.0 * PI * fc * dt))).toFloat().coerceIn(0.02f, 0.65f)
+            vgFiltGx += (screenAx - vgFiltGx) * alphaG
+            vgFiltGy += (screenAy - vgFiltGy) * alphaG
+            vgFiltGz += (screenAz - vgFiltGz) * alphaG
         }
-        return if (abs(smoothVirtualGyroZ) < 0.05f) 0f else smoothVirtualGyroZ
+
+        val gMag = hypot(hypot(vgFiltGx, vgFiltGy), vgFiltGz)
+        if (gMag < 2.0f) return 0f
+        val nx = vgFiltGx / gMag
+        val ny = vgFiltGy / gMag
+        val nz = vgFiltGz / gMag
+
+        if (!hasPrevVgNorm) {
+            hasPrevVgNorm = true
+            prevVgNx = nx
+            prevVgNy = ny
+            return 0f
+        }
+
+        // Regularized cross product in screen XY plane avoids both atan2 wraparound and pole blow-up
+        val p2 = 0.5f * ((prevVgNx * prevVgNx + prevVgNy * prevVgNy) + (nx * nx + ny * ny))
+        val crossZ = prevVgNx * ny - prevVgNy * nx
+        val dThetaPlane = -crossZ / (p2 + 0.16f)
+
+        // Smooth derivative-only wrist roll assist when handheld is held nearly flat in lap/hands
+        val wFlat = smoothstep(0.86f, 0.97f, abs(nz)) * (1f - smoothstep(0.15f, 0.42f, abs(ny)))
+        val dThetaFlat = wFlat * (nx - prevVgNx)
+
+        prevVgNx = nx
+        prevVgNy = ny
+
+        val rawGz = ((dThetaPlane + dThetaFlat) / dt).coerceIn(-8.0f, 8.0f)
+        val alphaOut = (1.0 - exp((-dt / 0.040f).toDouble())).toFloat().coerceIn(0.05f, 0.55f)
+        smoothVirtualGyroZ += (rawGz - smoothVirtualGyroZ) * alphaOut
+        return applySoftDeadzone(smoothVirtualGyroZ, deadzone = 0.14f, knee = 0.12f)
     }
 
     /**
@@ -331,6 +397,12 @@ class MotionTiltSolver {
         applyOutputFilter(targetYaw, targetPitch, dt, minCutoffHz = 0.55f, beta = 2.6f, tauOut = 0.036f)
     }
 
+    fun resetVirtualGyro() {
+        hasVgFilteredGravity = false
+        hasPrevVgNorm = false
+        smoothVirtualGyroZ = 0f
+    }
+
     fun recenter(currentScreenAx: Float? = null, currentScreenAy: Float? = null, currentScreenAz: Float? = null) {
         rawYawAccum = 0f
         rawPitchAccum = 0f
@@ -338,8 +410,7 @@ class MotionTiltSolver {
         smoothPitch = 0f
         yawFilter.reset()
         pitchFilter.reset()
-        hasPrevAccelAngle = false
-        smoothVirtualGyroZ = 0f
+        resetVirtualGyro()
         if (currentScreenAx != null && currentScreenAy != null && currentScreenAz != null) {
             hasAccelBaseline = true
             baseAx = currentScreenAx
@@ -389,7 +460,7 @@ class MotionSensorController(private val context: Context) : SensorEventListener
         isSpinGame: Boolean
     ) {
         this.coreGyroEnabled = gyroEnabled
-        this.gyroSensitivity = sensitivity.coerceIn(0.4f, 2.5f)
+        this.gyroSensitivity = sensitivity.coerceIn(MotionTiltSolver.MIN_GYRO_SENSITIVITY, MotionTiltSolver.MAX_GYRO_SENSITIVITY)
         this.gyroInvertZ = invertZ
         this.hd2dEnabled = hd2dEnabled
         this.isSpinGame = isSpinGame
@@ -397,6 +468,9 @@ class MotionSensorController(private val context: Context) : SensorEventListener
 
     fun start() {
         if (registered || sensorManager == null) return
+        synchronized(lock) {
+            solver.resetVirtualGyro()
+        }
         gyroSensor?.let {
             sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
         }

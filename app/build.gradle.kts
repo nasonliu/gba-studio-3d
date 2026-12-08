@@ -21,8 +21,8 @@ android {
         applicationId = "com.gbastudio.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 9
-        versionName = "1.7.0-hd2d-gyro"
+        versionCode = 10
+        versionName = "1.8.0-hd2d-lights-haptics"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {

@@ -122,6 +122,8 @@ void bindQuadAttribs(GLuint vbo) {
 GbaRenderer::GbaRenderer() {
     filterProgs_.fill(0);
     layerTex_.fill(0);
+    layerMaskTex_.fill(0);
+    fallbackMaskTex_ = 0;
     bloomTex_.fill(0);
     bloomFbo_.fill(0);
 }
@@ -257,6 +259,14 @@ void GbaRenderer::releaseGlResources() {
         if (t) glDeleteTextures(1, &t);
         t = 0;
     }
+    for (auto& t : layerMaskTex_) {
+        if (t) glDeleteTextures(1, &t);
+        t = 0;
+    }
+    if (fallbackMaskTex_) {
+        glDeleteTextures(1, &fallbackMaskTex_);
+        fallbackMaskTex_ = 0;
+    }
     if (hd2dSceneTex_) glDeleteTextures(1, &hd2dSceneTex_);
     if (hd2dMetaTex_) glDeleteTextures(1, &hd2dMetaTex_);
     for (auto& t : bloomTex_) {
@@ -305,6 +315,8 @@ void GbaRenderer::onSurfaceCreated() {
     hd2dSceneW_ = hd2dSceneH_ = 0;
     bloomAllocated_ = false;
     layerTex_.fill(0);
+    layerMaskTex_.fill(0);
+    fallbackMaskTex_ = 0;
     bloomTex_.fill(0);
     bloomFbo_.fill(0);
     preprocessProg_ = bezelProg_ = hd2dPlaneProg_ = hd2dBloomProg_ = hd2dCompositeProg_ = 0;
@@ -398,6 +410,7 @@ void GbaRenderer::onSurfaceCreated() {
     glGenFramebuffers(1, &processedFbo_);
 
     std::vector<uint8_t> emptyLayer(static_cast<size_t>(Hd2dLayerFrame::kWidth) * Hd2dLayerFrame::kHeight * 4, 0);
+    std::vector<uint8_t> emptyMask(static_cast<size_t>(Hd2dLayerFrame::kWidth) * Hd2dLayerFrame::kHeight, 0);
     for (int i = 0; i < Hd2dLayerFrame::kMaxPlanes; ++i) {
         layerTex_[i] = makeTex(GL_NEAREST);
         glBindTexture(GL_TEXTURE_2D, layerTex_[i]);
@@ -406,7 +419,22 @@ void GbaRenderer::onSurfaceCreated() {
             Hd2dLayerFrame::kWidth, Hd2dLayerFrame::kHeight,
             0, GL_RGBA, GL_UNSIGNED_BYTE, emptyLayer.data()
         );
+
+        layerMaskTex_[i] = makeTex(GL_NEAREST);
+        glBindTexture(GL_TEXTURE_2D, layerMaskTex_[i]);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(
+            GL_TEXTURE_2D, 0, GL_R8,
+            Hd2dLayerFrame::kWidth, Hd2dLayerFrame::kHeight,
+            0, GL_RED, GL_UNSIGNED_BYTE, emptyMask.data()
+        );
     }
+    fallbackMaskTex_ = makeTex(GL_NEAREST);
+    glBindTexture(GL_TEXTURE_2D, fallbackMaskTex_);
+    uint8_t zeroMask = 0;
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, 1, 1, 0, GL_RED, GL_UNSIGNED_BYTE, &zeroMask);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 
     hd2dSceneTex_ = makeTex(GL_LINEAR);
     hd2dMetaTex_ = makeTex(GL_LINEAR);
@@ -498,19 +526,52 @@ void GbaRenderer::renderHd2dPipeline(
 
     const bool multiLayer = (hd2dLayers != nullptr && hd2dLayers->useMultiLayer && hd2dLayers->planeCount >= 2);
     if (multiLayer && hd2dFrameId != lastUploadedHd2dFrameId_) {
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
         int count = std::min(hd2dLayers->planeCount, Hd2dLayerFrame::kMaxPlanes);
         for (int p = 0; p < count; ++p) {
-            if (hd2dLayers->planes[p].empty()) continue;
-            glBindTexture(GL_TEXTURE_2D, layerTex_[p]);
-            glTexSubImage2D(
-                GL_TEXTURE_2D, 0, 0, 0,
-                Hd2dLayerFrame::kWidth, Hd2dLayerFrame::kHeight,
-                GL_RGBA, GL_UNSIGNED_BYTE, hd2dLayers->planes[p].data()
-            );
+            if (!hd2dLayers->planes[p].empty()) {
+                glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+                glBindTexture(GL_TEXTURE_2D, layerTex_[p]);
+                glTexSubImage2D(
+                    GL_TEXTURE_2D, 0, 0, 0,
+                    Hd2dLayerFrame::kWidth, Hd2dLayerFrame::kHeight,
+                    GL_RGBA, GL_UNSIGNED_BYTE, hd2dLayers->planes[p].data()
+                );
+            }
+            if (!hd2dLayers->surfaceMasks[p].empty()) {
+                glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                glBindTexture(GL_TEXTURE_2D, layerMaskTex_[p]);
+                glTexSubImage2D(
+                    GL_TEXTURE_2D, 0, 0, 0,
+                    Hd2dLayerFrame::kWidth, Hd2dLayerFrame::kHeight,
+                    GL_RED, GL_UNSIGNED_BYTE, hd2dLayers->surfaceMasks[p].data()
+                );
+            }
         }
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
         lastUploadedHd2dFrameId_ = hd2dFrameId;
     }
+
+    int lightCount = multiLayer ? std::min(hd2dLayers->lightCount, Hd2dLayerFrame::kMaxLights) : 0;
+    float lightPosRad[Hd2dLayerFrame::kMaxLights * 4] = {};
+    float lightColInt[Hd2dLayerFrame::kMaxLights * 4] = {};
+    for (int i = 0; i < lightCount; ++i) {
+        const Hd2dPointLight& pt = hd2dLayers->lights[i];
+        float lightDepth01 = std::clamp((pt.z + 0.30f) / 0.46f, 0.0f, 0.95f);
+        lightPosRad[i * 4 + 0] = pt.x;
+        lightPosRad[i * 4 + 1] = pt.y;
+        lightPosRad[i * 4 + 2] = lightDepth01;
+        lightPosRad[i * 4 + 3] = pt.radius;
+        lightColInt[i * 4 + 0] = pt.r;
+        lightColInt[i * 4 + 1] = pt.g;
+        lightColInt[i * 4 + 2] = pt.b;
+        lightColInt[i * 4 + 3] = pt.intensity;
+    }
+
+    auto resolveArrayLoc = [](GLuint prog, const char* baseName, const char* elem0Name) -> GLint {
+        GLint loc = glGetUniformLocation(prog, baseName);
+        if (loc < 0) loc = glGetUniformLocation(prog, elem0Name);
+        return loc;
+    };
 
     // Pass A: Project 3D parallax depth planes into MRT scene FBO (Color + Depth/CoC metadata)
     glBindFramebuffer(GL_FRAMEBUFFER, hd2dSceneFbo_);
@@ -524,9 +585,16 @@ void GbaRenderer::renderHd2dPipeline(
 
     glUseProgram(hd2dPlaneProg_);
     glUniform1i(glGetUniformLocation(hd2dPlaneProg_, "uTexture"), 0);
+    glUniform1i(glGetUniformLocation(hd2dPlaneProg_, "uSurfaceMask"), 1);
     glUniform1i(glGetUniformLocation(hd2dPlaneProg_, "uColorCorrection"), colorCorrection_);
     glUniform1f(glGetUniformLocation(hd2dPlaneProg_, "uLightStrength"), cfg.lightStrength);
+    glUniform1f(glGetUniformLocation(hd2dPlaneProg_, "uDynamicLightStrength"), cfg.dynamicLightStrength);
+    glUniform1f(glGetUniformLocation(hd2dPlaneProg_, "uWaterStrength"), cfg.waterFxStrength);
+    glUniform1f(glGetUniformLocation(hd2dPlaneProg_, "uTime"), timeSec_);
     glUniform2f(glGetUniformLocation(hd2dPlaneProg_, "uCameraTilt"), camYaw, camPitch);
+    glUniform1i(glGetUniformLocation(hd2dPlaneProg_, "uLightCount"), lightCount);
+    glUniform4fv(resolveArrayLoc(hd2dPlaneProg_, "uLightPosRad", "uLightPosRad[0]"), Hd2dLayerFrame::kMaxLights, lightPosRad);
+    glUniform4fv(resolveArrayLoc(hd2dPlaneProg_, "uLightColInt", "uLightColInt[0]"), Hd2dLayerFrame::kMaxLights, lightColInt);
 
     const GLint mvpLoc = glGetUniformLocation(hd2dPlaneProg_, "uMvp");
     const GLint texSizeLoc = glGetUniformLocation(hd2dPlaneProg_, "uTexSize");
@@ -568,6 +636,8 @@ void GbaRenderer::renderHd2dPipeline(
 
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, layerTex_[p]);
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, layerMaskTex_[p]);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         }
         glDisable(GL_BLEND);
@@ -588,6 +658,8 @@ void GbaRenderer::renderHd2dPipeline(
 
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, usePreprocess ? processedTex_ : rawTex_);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, fallbackMaskTex_);
         bindQuadAttribs(hd2dSingleQuadVbo_);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
@@ -652,12 +724,17 @@ void GbaRenderer::renderHd2dPipeline(
     glUniform1f(glGetUniformLocation(hd2dCompositeProg_, "uBlurStrength"), cfg.blurStrength);
     glUniform1f(glGetUniformLocation(hd2dCompositeProg_, "uBloomStrength"), cfg.bloomStrength);
     glUniform1f(glGetUniformLocation(hd2dCompositeProg_, "uLightStrength"), cfg.lightStrength);
+    glUniform1f(glGetUniformLocation(hd2dCompositeProg_, "uDynamicLightStrength"), cfg.dynamicLightStrength);
     glUniform1f(glGetUniformLocation(hd2dCompositeProg_, "uMultiLayer"), multiLayer ? 1.0f : 0.0f);
     glUniform2f(glGetUniformLocation(hd2dCompositeProg_, "uCameraTilt"), camYaw, camPitch);
     glUniform1f(glGetUniformLocation(hd2dCompositeProg_, "uTime"), timeSec_);
+    glUniform1i(glGetUniformLocation(hd2dCompositeProg_, "uLightCount"), lightCount);
+    glUniform4fv(resolveArrayLoc(hd2dCompositeProg_, "uLightPosRad", "uLightPosRad[0]"), Hd2dLayerFrame::kMaxLights, lightPosRad);
+    glUniform4fv(resolveArrayLoc(hd2dCompositeProg_, "uLightColInt", "uLightColInt[0]"), Hd2dLayerFrame::kMaxLights, lightColInt);
 
     bindQuadAttribs(fboQuadVbo_);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glActiveTexture(GL_TEXTURE0);
 }
 
 void GbaRenderer::renderFrame(
@@ -738,6 +815,7 @@ void GbaRenderer::renderFrame(
 
         if (frameId != lastUploadedFrameId_) {
             std::swap(rawTex_, prevTex_);
+            glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, rawTex_);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
             glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, srcW, srcH, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
