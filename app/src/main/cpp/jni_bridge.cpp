@@ -7,6 +7,7 @@
 #include "GbaRenderer.h"
 
 #include <atomic>
+#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -23,6 +24,7 @@ std::unique_ptr<GbaRenderer> g_renderer;
 std::atomic<int> g_fastForward{1};
 std::atomic<bool> g_paused{false};
 std::vector<uint8_t> g_scratchRgba;
+Hd2dLayerFrame g_scratchLayers;
 }
 
 extern "C" {
@@ -279,7 +281,12 @@ Java_com_gbastudio_app_engine_NativeEngine_nativeRenderFrame(
     if (g_core && g_core->copyLatestFrame(g_scratchRgba, w, h, fid, amb)) {
         ptr = g_scratchRgba.data();
     }
-    g_renderer->renderFrame(ptr, w, h, fid, amb, viewX, viewY, viewW, viewH, surfaceW, surfaceH);
+    const Hd2dLayerFrame* layersPtr = nullptr;
+    uint64_t layersFid = 0;
+    if (g_core && g_core->copyLatestHd2dLayers(g_scratchLayers, layersFid)) {
+        layersPtr = &g_scratchLayers;
+    }
+    g_renderer->renderFrame(ptr, w, h, fid, amb, layersPtr, layersFid, viewX, viewY, viewW, viewH, surfaceW, surfaceH);
 }
 
 JNIEXPORT void JNICALL
@@ -361,6 +368,98 @@ Java_com_gbastudio_app_engine_NativeEngine_nativeSetSolarSensorLevel(
     jint level
 ) {
     if (g_core) g_core->setSolarSensorLevel(static_cast<int>(level));
+}
+
+JNIEXPORT void JNICALL
+Java_com_gbastudio_app_engine_NativeEngine_nativeUpdateSensors(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jfloat ax,
+    jfloat ay,
+    jfloat az,
+    jfloat gx,
+    jfloat gy,
+    jfloat gz,
+    jfloat illuminance
+) {
+    if (g_core) g_core->setSensorValues(ax, ay, az, gx, gy, gz, illuminance);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_gbastudio_app_engine_NativeEngine_nativeConsumeRumbleState(JNIEnv* /*env*/, jobject /*thiz*/) {
+    return g_core ? static_cast<jint>(g_core->consumeRumblePacked()) : -1;
+}
+
+JNIEXPORT void JNICALL
+Java_com_gbastudio_app_engine_NativeEngine_nativeSetHd2dConfig(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jboolean enabled,
+    jfloat parallax,
+    jfloat blur,
+    jfloat bloom,
+    jfloat lighting,
+    jfloat dioramaTilt
+) {
+    bool isEnabled = (enabled == JNI_TRUE);
+    if (g_core) {
+        g_core->setHd2dEnabled(isEnabled);
+    }
+    if (g_renderer) {
+        Hd2dRenderConfig cfg;
+        cfg.enabled = isEnabled;
+        cfg.parallaxStrength = parallax;
+        cfg.blurStrength = blur;
+        cfg.bloomStrength = bloom;
+        cfg.lightStrength = lighting;
+        cfg.dioramaTilt = dioramaTilt;
+        g_renderer->setHd2dConfig(cfg);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_gbastudio_app_engine_NativeEngine_nativeSetHd2dCamera(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jfloat yaw,
+    jfloat pitch
+) {
+    if (g_renderer) g_renderer->setHd2dCamera(yaw, pitch);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_gbastudio_app_engine_NativeEngine_nativeIsHd2dMultiLayerActive(JNIEnv* /*env*/, jobject /*thiz*/) {
+    return (g_core && g_core->isHd2dMultiLayerActive()) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_gbastudio_app_engine_NativeEngine_nativeGetHd2dDebugSummary(JNIEnv* env, jobject /*thiz*/) {
+    if (!g_renderer || !g_renderer->isHd2dPipelineReady()) {
+        return env->NewStringUTF("Shader 未就绪（请确认 OpenGL ES 3.0 已加载）");
+    }
+    if (!g_core || !g_core->isGameLoaded()) {
+        return env->NewStringUTF("等待游戏启动中...");
+    }
+    const Hd2dDiagnostics diag = g_core->getHd2dDiagnostics();
+    char buf[192];
+    if (!diag.ppuValid) {
+        std::snprintf(buf, sizeof(buf), "单层沙盘景深（当前核心未暴露 PPU 内存，建议切换 mGBA）");
+    } else if (diag.multiLayerActive) {
+        std::snprintf(
+            buf, sizeof(buf),
+            "真多卷轴 %d 层透视（Mode %d · BG%d/OAM%d · 匹配%.0f%%）",
+            diag.planeCount, diag.bgMode, diag.activeBgCount, diag.activeOamBuckets,
+            diag.matchRatio * 100.0f
+        );
+    } else {
+        std::snprintf(
+            buf, sizeof(buf),
+            "单层沙盘景深（Mode %d · BG%d/OAM%d · 匹配%.0f%%）",
+            diag.bgMode, diag.activeBgCount, diag.activeOamBuckets,
+            diag.matchRatio * 100.0f
+        );
+    }
+    return env->NewStringUTF(buf);
 }
 
 JNIEXPORT void JNICALL

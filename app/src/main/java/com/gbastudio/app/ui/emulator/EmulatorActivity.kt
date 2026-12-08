@@ -1,10 +1,14 @@
 package com.gbastudio.app.ui.emulator
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.WindowManager
@@ -25,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +43,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.gbastudio.app.GbaStudioApp
+import com.gbastudio.app.data.Hd2dPreset
 import com.gbastudio.app.data.TouchOverlayMode
 import com.gbastudio.app.data.UserRomEntry
 import com.gbastudio.app.engine.ColorCorrectionMode
@@ -49,6 +55,9 @@ import com.gbastudio.app.engine.ViewportCalculator
 import com.gbastudio.app.input.GamepadMapper
 import com.gbastudio.app.input.HotkeyAction
 import com.gbastudio.app.input.HotkeyManager
+import com.gbastudio.app.input.MotionCartridgeDetector
+import com.gbastudio.app.input.MotionCartridgeType
+import com.gbastudio.app.input.MotionSensorController
 import com.gbastudio.app.input.RetroButton
 import java.io.File
 import java.nio.ByteBuffer
@@ -66,6 +75,12 @@ class EmulatorActivity : ComponentActivity() {
     private lateinit var glView: GbaGLSurfaceView
     private lateinit var gamepadMapper: GamepadMapper
     private lateinit var hotkeyManager: HotkeyManager
+    private lateinit var motionController: MotionSensorController
+    private var vibrator: Vibrator? = null
+    private var motionCartType: MotionCartridgeType = MotionCartridgeType.NONE
+
+    private var lastRumbleStrength = 0
+    private var lastRumbleTriggerMs = 0L
 
     private var playableRomFile: File? = null
     private var sessionStartMs = 0L
@@ -94,6 +109,19 @@ class EmulatorActivity : ComponentActivity() {
     private var runAheadFrames by mutableIntStateOf(0)
     private var rtcOffsetHours by mutableIntStateOf(0)
     private var solarSensorLevel by mutableIntStateOf(0)
+    private var hd2dEnabled by mutableStateOf(true)
+    private var hd2dPresetId by mutableStateOf(Hd2dPreset.STANDARD.id)
+    private var hd2dParallax by mutableFloatStateOf(Hd2dPreset.STANDARD.parallax)
+    private var hd2dBlur by mutableFloatStateOf(Hd2dPreset.STANDARD.blur)
+    private var hd2dBloom by mutableFloatStateOf(Hd2dPreset.STANDARD.bloom)
+    private var hd2dLighting by mutableFloatStateOf(Hd2dPreset.STANDARD.lighting)
+    private var hd2dDioramaTilt by mutableFloatStateOf(Hd2dPreset.STANDARD.tilt)
+    private var hd2dMultiLayerActive by mutableStateOf(false)
+    private var hd2dDebugSummary by mutableStateOf("")
+    private var gyroEnabled by mutableStateOf(true)
+    private var gyroSensitivity by mutableFloatStateOf(1.0f)
+    private var gyroInvertZ by mutableStateOf(false)
+    private var rumbleEnabled by mutableStateOf(true)
     private var viewportRect by mutableStateOf(ViewportCalculator.calculate(960, 640, ScalingMode.AUTO_INTEGER))
     private var osdText by mutableStateOf<String?>(null)
     private var osdSeq = 0
@@ -129,6 +157,22 @@ class EmulatorActivity : ComponentActivity() {
         runAheadFrames = app.prefs.runAheadFrames
         rtcOffsetHours = app.prefs.rtcOffsetHours
         solarSensorLevel = app.prefs.solarSensorLevel
+        hd2dEnabled = app.prefs.hd2dEnabled
+        hd2dPresetId = app.prefs.hd2dPresetId
+        hd2dParallax = app.prefs.hd2dParallax
+        hd2dBlur = app.prefs.hd2dBlur
+        hd2dBloom = app.prefs.hd2dBloom
+        hd2dLighting = app.prefs.hd2dLighting
+        hd2dDioramaTilt = app.prefs.hd2dDioramaTilt
+        gyroEnabled = app.prefs.gyroEnabled
+        gyroSensitivity = app.prefs.gyroSensitivity
+        gyroInvertZ = app.prefs.gyroInvertZ
+        rumbleEnabled = app.prefs.rumbleEnabled
+
+        motionCartType = MotionCartridgeDetector.detect(romEntry.serial, romEntry.baseSerial, romEntry.displayTitle)
+        motionController = MotionSensorController(this)
+        vibrator = resolveVibrator()
+        syncMotionControllerConfig()
 
         val touchMode = TouchOverlayMode.fromId(app.prefs.touchOverlayMode)
         showTouchControls = when {
@@ -179,6 +223,14 @@ class EmulatorActivity : ComponentActivity() {
         NativeEngine.nativeSetRtcOffsetHours(rtcOffsetHours, currentBaseTzOffsetMinutes())
         NativeEngine.nativeSetSolarSensorLevel(solarSensorLevel)
         NativeEngine.nativeSetShaderConfig(shaderId, colorCorrId, interframeBlend)
+        NativeEngine.nativeSetHd2dConfig(
+            hd2dEnabled,
+            hd2dParallax,
+            hd2dBlur,
+            hd2dBloom,
+            hd2dLighting,
+            hd2dDioramaTilt
+        )
         NativeEngine.nativeSetBezelStyle(bezelId)
         loadCustomBezelIfPresent()
 
@@ -202,24 +254,6 @@ class EmulatorActivity : ComponentActivity() {
                     )
                 }
 
-                // Top OSD Status Pill
-                AnimatedVisibility(
-                    visible = osdText != null && !quickMenuOpen,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
-                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 14.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xCC0D1322))
-                            .border(1.dp, Color(0x8838BDF8), RoundedCornerShape(18.dp))
-                            .padding(horizontal = 14.dp, vertical = 5.dp)
-                    ) {
-                        Text(osdText.orEmpty(), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-
                 if (quickMenuOpen) {
                     QuickMenuOverlay(
                         rom = romEntry,
@@ -236,6 +270,23 @@ class EmulatorActivity : ComponentActivity() {
                         runAheadFrames = runAheadFrames,
                         rtcOffsetHours = rtcOffsetHours,
                         solarSensorLevel = solarSensorLevel,
+                        hd2dEnabled = hd2dEnabled,
+                        hd2dPresetId = hd2dPresetId,
+                        hd2dParallax = hd2dParallax,
+                        hd2dBlur = hd2dBlur,
+                        hd2dBloom = hd2dBloom,
+                        hd2dLighting = hd2dLighting,
+                        hd2dDioramaTilt = hd2dDioramaTilt,
+                        hd2dMultiLayerActive = hd2dMultiLayerActive,
+                        hd2dDebugSummary = hd2dDebugSummary,
+                        liveCameraTilt = motionController.currentCameraTilt(),
+                        motionCartType = motionCartType,
+                        hasGyroscope = motionController.hasGyroscope,
+                        hasAccelerometer = motionController.hasAccelerometer,
+                        gyroEnabled = gyroEnabled,
+                        gyroSensitivity = gyroSensitivity,
+                        gyroInvertZ = gyroInvertZ,
+                        rumbleEnabled = rumbleEnabled,
                         isKonkrPocketAdvance = app.deviceProfile.isKonkrPocketAdvance,
                         activeSection = menuSection,
                         menuCursor = menuCursor,
@@ -274,6 +325,19 @@ class EmulatorActivity : ComponentActivity() {
                             scalingMode = mode
                             app.prefs.scalingModeId = mode.id
                             glView.updateScalingMode(mode)
+                        },
+                        onHd2dPresetSelected = { preset ->
+                            app.uiSfx.playFocus()
+                            applyHd2dPreset(preset)
+                        },
+                        onHd2dSlidersChanged = { par, blur, bloom, light, tilt ->
+                            applyHd2dCustom(par, blur, bloom, light, tilt)
+                        },
+                        onGyroConfigChanged = { en, sens, invZ, rum ->
+                            applyGyroConfig(en, sens, invZ, rum)
+                        },
+                        onRecenterGyro = {
+                            recenterGyroWithFeedback()
                         },
                         onAutoApplyCheatsChanged = { enabled ->
                             autoApplyCheats = enabled
@@ -326,6 +390,28 @@ class EmulatorActivity : ComponentActivity() {
                         }
                     )
                 }
+
+                // Top OSD Status Pill (visible in-game centered, or in right preview pane when QuickMenu is open)
+                var renderedOsdText by remember { mutableStateOf("") }
+                osdText?.let { renderedOsdText = it }
+                AnimatedVisibility(
+                    visible = osdText != null,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(if (quickMenuOpen) Alignment.TopEnd else Alignment.TopCenter)
+                        .padding(top = 14.dp, end = if (quickMenuOpen) 16.dp else 0.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color(0xCC0D1322))
+                            .border(1.dp, Color(0x8838BDF8), RoundedCornerShape(18.dp))
+                            .padding(horizontal = 14.dp, vertical = 5.dp)
+                    ) {
+                        Text(renderedOsdText, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
         }
     }
@@ -339,6 +425,136 @@ class EmulatorActivity : ComponentActivity() {
         app.prefs.interframeBlend = blend
         NativeEngine.nativeSetShaderConfig(sid, cc, blend)
         glView.requestFrameRender()
+    }
+
+    private fun pushHd2dNativeConfig() {
+        NativeEngine.nativeSetHd2dConfig(
+            hd2dEnabled,
+            hd2dParallax,
+            hd2dBlur,
+            hd2dBloom,
+            hd2dLighting,
+            hd2dDioramaTilt
+        )
+        syncMotionControllerConfig()
+        hd2dMultiLayerActive = NativeEngine.nativeIsHd2dMultiLayerActive()
+        hd2dDebugSummary = NativeEngine.nativeGetHd2dDebugSummary()
+        glView.requestFrameRender()
+    }
+
+    private fun applyHd2dPreset(preset: Hd2dPreset) {
+        hd2dEnabled = preset.enabled
+        hd2dPresetId = preset.id
+        hd2dParallax = preset.parallax
+        hd2dBlur = preset.blur
+        hd2dBloom = preset.bloom
+        hd2dLighting = preset.lighting
+        hd2dDioramaTilt = preset.tilt
+        app.prefs.applyHd2dPreset(preset)
+        pushHd2dNativeConfig()
+        showOsd("HD-2D: ${preset.label}")
+    }
+
+    private fun applyHd2dCustom(par: Float, blur: Float, bloom: Float, light: Float, tilt: Float) {
+        val wasDisabled = !hd2dEnabled
+        hd2dEnabled = true
+        hd2dPresetId = Hd2dPreset.CUSTOM.id
+        hd2dParallax = par.coerceIn(0f, 1f)
+        hd2dBlur = blur.coerceIn(0f, 1f)
+        hd2dBloom = bloom.coerceIn(0f, 1f)
+        hd2dLighting = light.coerceIn(0f, 1f)
+        hd2dDioramaTilt = tilt.coerceIn(0f, 1f)
+        app.prefs.hd2dEnabled = true
+        app.prefs.hd2dPresetId = Hd2dPreset.CUSTOM.id
+        app.prefs.hd2dParallax = hd2dParallax
+        app.prefs.hd2dBlur = hd2dBlur
+        app.prefs.hd2dBloom = hd2dBloom
+        app.prefs.hd2dLighting = hd2dLighting
+        app.prefs.hd2dDioramaTilt = hd2dDioramaTilt
+        pushHd2dNativeConfig()
+        if (wasDisabled) showOsd("已开启自定义 HD-2D 视差光效")
+    }
+
+    private fun applyGyroConfig(enabled: Boolean, sensitivity: Float, invertZ: Boolean, rumble: Boolean) {
+        gyroEnabled = enabled
+        gyroSensitivity = sensitivity.coerceIn(0.4f, 2.5f)
+        gyroInvertZ = invertZ
+        rumbleEnabled = rumble
+        app.prefs.gyroEnabled = gyroEnabled
+        app.prefs.gyroSensitivity = gyroSensitivity
+        app.prefs.gyroInvertZ = gyroInvertZ
+        app.prefs.rumbleEnabled = rumbleEnabled
+        if (!rumbleEnabled) {
+            stopVibrator()
+        }
+        syncMotionControllerConfig()
+    }
+
+    private fun syncMotionControllerConfig() {
+        motionController.setConfig(
+            gyroEnabled = gyroEnabled,
+            sensitivity = gyroSensitivity,
+            invertZ = gyroInvertZ,
+            hd2dEnabled = hd2dEnabled,
+            isSpinGame = (motionCartType == MotionCartridgeType.GYRO_AND_RUMBLE)
+        )
+    }
+
+    private fun recenterGyroWithFeedback() {
+        motionController.recenter()
+        glView.requestFrameRender()
+        showOsd("陀螺仪视角已居中校准")
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveVibrator(): Vibrator? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        } else {
+            getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+    }
+
+    private fun stopVibrator() {
+        if (lastRumbleStrength > 0) {
+            vibrator?.cancel()
+            lastRumbleStrength = 0
+        }
+    }
+
+    private fun processRumbleState(packed: Int) {
+        if (!rumbleEnabled) {
+            stopVibrator()
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (packed >= 0) {
+            val strong = (packed ushr 16) and 0xFFFF
+            val weak = packed and 0xFFFF
+            val strength = maxOf(strong, weak)
+            if (strength <= 0) {
+                stopVibrator()
+                return
+            }
+            if (lastRumbleStrength == 0 || kotlin.math.abs(strength - lastRumbleStrength) > 8000 || (now - lastRumbleTriggerMs) >= 120L) {
+                triggerRumblePulse(strength, now)
+            }
+        } else if (lastRumbleStrength > 0 && (now - lastRumbleTriggerMs) >= 120L) {
+            triggerRumblePulse(lastRumbleStrength, now)
+        }
+    }
+
+    private fun triggerRumblePulse(strength: Int, nowMs: Long) {
+        val v = vibrator ?: return
+        if (!v.hasVibrator()) return
+        val amp = if (v.hasAmplitudeControl()) {
+            ((strength / 65535f) * 255f).toInt().coerceIn(32, 255)
+        } else {
+            VibrationEffect.DEFAULT_AMPLITUDE
+        }
+        v.vibrate(VibrationEffect.createOneShot(180L, amp))
+        lastRumbleStrength = strength
+        lastRumbleTriggerMs = nowMs
     }
 
     private fun applyBezelSetting(bid: Int) {
@@ -387,12 +603,19 @@ class EmulatorActivity : ComponentActivity() {
 
                 val applied = app.cheatManager.applyActiveCheatsToEngine(romEntry, autoApplyCheats)
                 runOnUiThread {
-                    if (applied > 0) {
-                        showOsd("${viewportRect.summaryLabel} · 已自动应用 $applied 项金手指")
-                    } else {
-                        showOsd(viewportRect.summaryLabel)
+                    val baseOsd = when {
+                        motionCartType == MotionCartridgeType.GYRO_AND_RUMBLE && coreType == GbaCoreType.GPSP ->
+                            "提示：转转瓦力欧请切换 mGBA 核心以启用原生陀螺仪"
+                        motionCartType != MotionCartridgeType.NONE ->
+                            "已激活${motionCartType.label} · ${viewportRect.summaryLabel}"
+                        applied > 0 ->
+                            "${viewportRect.summaryLabel} · 已自动应用 $applied 项金手指"
+                        else ->
+                            viewportRect.summaryLabel
                     }
+                    showOsd(baseOsd)
                 }
+                glView.postDelayed({ motionController.recenter() }, 250L)
                 startEmuThread()
             }.onFailure { err ->
                 runOnUiThread { showOsd("启动出错: ${err.message}") }
@@ -438,8 +661,10 @@ class EmulatorActivity : ComponentActivity() {
                     mask
                 }
                 NativeEngine.nativeSetInputMask(effectiveMask)
+                motionController.pushToNativeEngine()
 
                 NativeEngine.nativeStepFrame()
+                processRumbleState(NativeEngine.nativeConsumeRumbleState())
                 glView.requestFrameRender()
                 frameCount++
                 if (frameCount % 15 == 0) {
@@ -471,9 +696,13 @@ class EmulatorActivity : ComponentActivity() {
         quickMenuOpen = open
         NativeEngine.nativeSetPaused(open)
         if (open) {
+            stopVibrator()
+            hd2dMultiLayerActive = NativeEngine.nativeIsHd2dMultiLayerActive()
+            hd2dDebugSummary = NativeEngine.nativeGetHd2dDebugSummary()
             menuCursor = when (menuSection) {
                 1 -> ShaderCatalog.shaders.indexOfFirst { it.id == shaderId }.coerceAtLeast(0)
-                2 -> ShaderCatalog.bezels.indexOfFirst { it.id == bezelId }.coerceAtLeast(0)
+                2 -> 0
+                3 -> ShaderCatalog.bezels.indexOfFirst { it.id == bezelId }.coerceAtLeast(0)
                 else -> 0
             }
             menuRefreshTick++
@@ -493,17 +722,18 @@ class EmulatorActivity : ComponentActivity() {
     }
 
     private fun performQuickLoad(slot: Int) {
+        val label = if (slot < 0) "自动槽" else "槽位 ${slot + 1}"
         val ok = app.saveManager.loadSlot(romEntry.romId, slot)
         if (ok) {
             app.uiSfx.playConfirm()
             val count = app.cheatManager.applyActiveCheatsToEngine(romEntry, autoApplyCheats)
-            val label = if (slot < 0) "自动槽" else "槽位 ${slot + 1}"
             val cheatSuffix = if (count > 0) " · 已续用 $count 项金手指" else ""
             showOsd("已读取 [$label]$cheatSuffix")
+            menuRefreshTick++
             glView.requestFrameRender()
         } else {
             app.uiSfx.playBack()
-            showOsd("槽位 ${slot + 1} 暂无存档")
+            showOsd("[$label] 暂无存档或读档失败")
         }
     }
 
@@ -589,12 +819,12 @@ class EmulatorActivity : ComponentActivity() {
 
         when (keyCode) {
             KeyEvent.KEYCODE_BUTTON_L1 -> {
-                menuSection = (menuSection + 4) % 5
+                menuSection = (menuSection + 5) % 6
                 menuCursor = 0
                 return true
             }
             KeyEvent.KEYCODE_BUTTON_R1 -> {
-                menuSection = (menuSection + 1) % 5
+                menuSection = (menuSection + 1) % 6
                 menuCursor = 0
                 return true
             }
@@ -603,7 +833,7 @@ class EmulatorActivity : ComponentActivity() {
             KeyEvent.KEYCODE_DPAD_LEFT -> { handleMenuLeftRight(-1); return true }
             KeyEvent.KEYCODE_DPAD_RIGHT -> { handleMenuLeftRight(1); return true }
             confirmKey, KeyEvent.KEYCODE_ENTER -> { handleMenuConfirm(); return true }
-            KeyEvent.KEYCODE_BUTTON_X -> {
+            KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_Y -> {
                 if (menuSection == 0) {
                     performQuickLoad(currentSlot)
                     toggleQuickMenu(false)
@@ -616,6 +846,9 @@ class EmulatorActivity : ComponentActivity() {
 
     private fun moveMenuCursor(delta: Int) {
         when (menuSection) {
+            0 -> {
+                currentSlot = (currentSlot + delta * 2 + 10) % 10
+            }
             1 -> {
                 val n = ShaderCatalog.shaders.size
                 menuCursor = (menuCursor + delta + n) % n
@@ -623,17 +856,20 @@ class EmulatorActivity : ComponentActivity() {
                 applyShaderSettings(s.id, colorCorrId, interframeBlend)
             }
             2 -> {
+                menuCursor = (menuCursor + delta + 10) % 10
+            }
+            3 -> {
                 val n = ShaderCatalog.bezels.size
                 menuCursor = (menuCursor + delta + n) % n
                 val b = ShaderCatalog.bezels[menuCursor]
                 applyBezelSetting(b.id)
             }
-            3 -> {
+            4 -> {
                 val deck = app.cheatManager.loadCheatDeck(romEntry)
                 val total = deck.customCheats.size + deck.builtInGroups.sumOf { it.second.size }
                 if (total > 0) menuCursor = (menuCursor + delta + total) % total
             }
-            4 -> {
+            5 -> {
                 val n = GbaCoreType.entries.size
                 menuCursor = (menuCursor + delta + n) % n
             }
@@ -651,6 +887,25 @@ class EmulatorActivity : ComponentActivity() {
                 applyShaderSettings(shaderId, next.id, interframeBlend)
             }
             2 -> {
+                when (menuCursor) {
+                    0 -> {
+                        val list = listOf(Hd2dPreset.OFF, Hd2dPreset.STANDARD, Hd2dPreset.DIORAMA, Hd2dPreset.CINEMA)
+                        val cur = if (!hd2dEnabled) Hd2dPreset.OFF else Hd2dPreset.fromId(hd2dPresetId)
+                        val idx = list.indexOf(cur).coerceAtLeast(0)
+                        applyHd2dPreset(list[(idx + delta + list.size) % list.size])
+                    }
+                    1 -> applyHd2dCustom((hd2dParallax + delta * 0.05f).coerceIn(0f, 1f), hd2dBlur, hd2dBloom, hd2dLighting, hd2dDioramaTilt)
+                    2 -> applyHd2dCustom(hd2dParallax, (hd2dBlur + delta * 0.05f).coerceIn(0f, 1f), hd2dBloom, hd2dLighting, hd2dDioramaTilt)
+                    3 -> applyHd2dCustom(hd2dParallax, hd2dBlur, (hd2dBloom + delta * 0.05f).coerceIn(0f, 1f), hd2dLighting, hd2dDioramaTilt)
+                    4 -> applyHd2dCustom(hd2dParallax, hd2dBlur, hd2dBloom, (hd2dLighting + delta * 0.05f).coerceIn(0f, 1f), hd2dDioramaTilt)
+                    5 -> applyHd2dCustom(hd2dParallax, hd2dBlur, hd2dBloom, hd2dLighting, (hd2dDioramaTilt + delta * 0.05f).coerceIn(0f, 1f))
+                    6 -> applyGyroConfig(!gyroEnabled, gyroSensitivity, gyroInvertZ, rumbleEnabled)
+                    7 -> applyGyroConfig(gyroEnabled, (gyroSensitivity + delta * 0.10f).coerceIn(0.4f, 2.5f), gyroInvertZ, rumbleEnabled)
+                    8 -> applyGyroConfig(gyroEnabled, gyroSensitivity, !gyroInvertZ, rumbleEnabled)
+                    9 -> applyGyroConfig(gyroEnabled, gyroSensitivity, gyroInvertZ, !rumbleEnabled)
+                }
+            }
+            3 -> {
                 val nextMode = if (scalingMode == ScalingMode.AUTO_INTEGER) ScalingMode.MANUAL_3X else ScalingMode.AUTO_INTEGER
                 scalingMode = nextMode
                 app.prefs.scalingModeId = nextMode.id
@@ -665,7 +920,16 @@ class EmulatorActivity : ComponentActivity() {
                 performQuickSave(currentSlot)
                 menuRefreshTick++
             }
-            3 -> {
+            2 -> {
+                when (menuCursor) {
+                    0 -> handleMenuLeftRight(1)
+                    6 -> applyGyroConfig(!gyroEnabled, gyroSensitivity, gyroInvertZ, rumbleEnabled)
+                    8 -> applyGyroConfig(gyroEnabled, gyroSensitivity, !gyroInvertZ, rumbleEnabled)
+                    9 -> applyGyroConfig(gyroEnabled, gyroSensitivity, gyroInvertZ, !rumbleEnabled)
+                    else -> recenterGyroWithFeedback()
+                }
+            }
+            4 -> {
                 val deck = app.cheatManager.loadCheatDeck(romEntry)
                 val flat = deck.customCheats + deck.builtInGroups.flatMap { it.second }
                 val target = flat.getOrNull(menuCursor) ?: return
@@ -673,7 +937,7 @@ class EmulatorActivity : ComponentActivity() {
                 menuRefreshTick++
                 reapplyCheats(showFeedback = true)
             }
-            4 -> {
+            5 -> {
                 val newCore = GbaCoreType.entries.getOrNull(menuCursor) ?: return
                 coreType = newCore
                 app.prefs.defaultCoreId = newCore.id
@@ -730,6 +994,8 @@ class EmulatorActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        motionController.stop()
+        stopVibrator()
         NativeEngine.nativeSetPaused(true)
         NativeEngine.nativeSaveSrm()
         glView.onPause()
@@ -738,11 +1004,14 @@ class EmulatorActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         glView.onResume()
+        motionController.start()
         NativeEngine.nativeSetPaused(quickMenuOpen)
         glView.requestFrameRender()
     }
 
     override fun onDestroy() {
+        motionController.stop()
+        stopVibrator()
         stopEmuThread()
         NativeEngine.nativeSetRtcOffsetHours(0, 0)
         NativeEngine.nativeRelease()

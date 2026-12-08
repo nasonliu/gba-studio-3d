@@ -4,6 +4,7 @@ project(gbastudio_native LANGUAGES C CXX)
 add_library(gbastudio_native SHARED
     AudioEngine.cpp
     LibretroCore.cpp
+    GbaLayerExtractor.cpp
     GbaRenderer.cpp
     jni_bridge.cpp
 )

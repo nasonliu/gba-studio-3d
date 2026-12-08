@@ -26,6 +26,27 @@ enum class TouchOverlayMode(val id: String, val label: String) {
     }
 }
 
+enum class Hd2dPreset(
+    val id: String,
+    val label: String,
+    val enabled: Boolean,
+    val parallax: Float,
+    val blur: Float,
+    val bloom: Float,
+    val lighting: Float,
+    val tilt: Float
+) {
+    OFF("off", "关闭·原生", false, 0f, 0f, 0f, 0f, 0f),
+    STANDARD("standard", "标准 HD-2D", true, 0.65f, 0.42f, 0.42f, 0.50f, 0.22f),
+    DIORAMA("diorama", "强透视沙盘", true, 0.95f, 0.68f, 0.52f, 0.65f, 0.45f),
+    CINEMA("cinema", "柔和光影", true, 0.45f, 0.34f, 0.62f, 0.62f, 0.16f),
+    CUSTOM("custom", "自定义", true, 0.65f, 0.42f, 0.42f, 0.50f, 0.22f);
+
+    companion object {
+        fun fromId(id: String?): Hd2dPreset = entries.firstOrNull { it.id == id } ?: STANDARD
+    }
+}
+
 class AppPreferences(context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("gba_studio_prefs", Context.MODE_PRIVATE)
 
@@ -129,6 +150,62 @@ class AppPreferences(context: Context) {
     var solarSensorLevel: Int
         get() = prefs.getInt("solar_sensor_level", 0).coerceIn(0, 10)
         set(value) = prefs.edit().putInt("solar_sensor_level", value.coerceIn(0, 10)).apply()
+
+    var gyroEnabled: Boolean
+        get() = prefs.getBoolean("gyro_enabled", true)
+        set(value) = prefs.edit().putBoolean("gyro_enabled", value).apply()
+
+    var gyroSensitivity: Float
+        get() = prefs.getFloat("gyro_sensitivity", 1.0f).coerceIn(0.4f, 2.5f)
+        set(value) = prefs.edit().putFloat("gyro_sensitivity", value.coerceIn(0.4f, 2.5f)).apply()
+
+    var gyroInvertZ: Boolean
+        get() = prefs.getBoolean("gyro_invert_z", false)
+        set(value) = prefs.edit().putBoolean("gyro_invert_z", value).apply()
+
+    var rumbleEnabled: Boolean
+        get() = prefs.getBoolean("rumble_enabled", true)
+        set(value) = prefs.edit().putBoolean("rumble_enabled", value).apply()
+
+    var hd2dEnabled: Boolean
+        get() = prefs.getBoolean("hd2d_enabled", true)
+        set(value) = prefs.edit().putBoolean("hd2d_enabled", value).apply()
+
+    var hd2dPresetId: String
+        get() = prefs.getString("hd2d_preset_id", Hd2dPreset.STANDARD.id) ?: Hd2dPreset.STANDARD.id
+        set(value) = prefs.edit().putString("hd2d_preset_id", value).apply()
+
+    var hd2dParallax: Float
+        get() = prefs.getFloat("hd2d_parallax", Hd2dPreset.STANDARD.parallax).coerceIn(0f, 1f)
+        set(value) = prefs.edit().putFloat("hd2d_parallax", value.coerceIn(0f, 1f)).apply()
+
+    var hd2dBlur: Float
+        get() = prefs.getFloat("hd2d_blur", Hd2dPreset.STANDARD.blur).coerceIn(0f, 1f)
+        set(value) = prefs.edit().putFloat("hd2d_blur", value.coerceIn(0f, 1f)).apply()
+
+    var hd2dBloom: Float
+        get() = prefs.getFloat("hd2d_bloom", Hd2dPreset.STANDARD.bloom).coerceIn(0f, 1f)
+        set(value) = prefs.edit().putFloat("hd2d_bloom", value.coerceIn(0f, 1f)).apply()
+
+    var hd2dLighting: Float
+        get() = prefs.getFloat("hd2d_lighting", Hd2dPreset.STANDARD.lighting).coerceIn(0f, 1f)
+        set(value) = prefs.edit().putFloat("hd2d_lighting", value.coerceIn(0f, 1f)).apply()
+
+    var hd2dDioramaTilt: Float
+        get() = prefs.getFloat("hd2d_diorama_tilt", Hd2dPreset.STANDARD.tilt).coerceIn(0f, 1f)
+        set(value) = prefs.edit().putFloat("hd2d_diorama_tilt", value.coerceIn(0f, 1f)).apply()
+
+    fun applyHd2dPreset(preset: Hd2dPreset) {
+        prefs.edit()
+            .putString("hd2d_preset_id", preset.id)
+            .putBoolean("hd2d_enabled", preset.enabled)
+            .putFloat("hd2d_parallax", preset.parallax)
+            .putFloat("hd2d_blur", preset.blur)
+            .putFloat("hd2d_bloom", preset.bloom)
+            .putFloat("hd2d_lighting", preset.lighting)
+            .putFloat("hd2d_diorama_tilt", preset.tilt)
+            .apply()
+    }
 
     var uiSfxEnabled: Boolean
         get() = prefs.getBoolean("ui_sfx_enabled", true)

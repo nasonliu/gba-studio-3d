@@ -128,6 +128,57 @@ void LibretroCore::setSolarSensorLevel(int level) {
     setVariable("mgba_solar_sensor_level", std::to_string(clamped));
 }
 
+void LibretroCore::setSensorValues(
+    float ax, float ay, float az,
+    float gx, float gy, float gz,
+    float illuminance
+) {
+    accelX_.store(ax, std::memory_order_relaxed);
+    accelY_.store(ay, std::memory_order_relaxed);
+    accelZ_.store(az, std::memory_order_relaxed);
+    gyroX_.store(gx, std::memory_order_relaxed);
+    gyroY_.store(gy, std::memory_order_relaxed);
+    gyroZ_.store(gz, std::memory_order_relaxed);
+    illuminance_.store(illuminance, std::memory_order_relaxed);
+}
+
+int32_t LibretroCore::consumeRumblePacked() {
+    if (!rumbleDirty_.exchange(false, std::memory_order_acq_rel)) {
+        return -1;
+    }
+    uint32_t strong = rumbleStrong_.load(std::memory_order_relaxed);
+    uint32_t weak = rumbleWeak_.load(std::memory_order_relaxed);
+    return static_cast<int32_t>((strong << 16) | (weak & 0xFFFFu));
+}
+
+void LibretroCore::setHd2dEnabled(bool enabled) {
+    const bool prev = hd2dEnabled_.exchange(enabled, std::memory_order_relaxed);
+    if (!enabled) {
+        hd2dMultiLayerActive_.store(false, std::memory_order_relaxed);
+    } else if ((!prev || !hd2dMultiLayerActive_.load(std::memory_order_relaxed)) && gameLoaded_.load()) {
+        std::lock_guard<std::mutex> lock(emuMutex_);
+        extractHd2dLayersLocked();
+    }
+}
+
+bool LibretroCore::isHd2dMultiLayerActive() const {
+    return hd2dMultiLayerActive_.load(std::memory_order_relaxed);
+}
+
+Hd2dDiagnostics LibretroCore::getHd2dDiagnostics() const {
+    std::lock_guard<std::mutex> lock(layerMutex_);
+    return latestDiag_;
+}
+
+bool LibretroCore::copyLatestHd2dLayers(Hd2dLayerFrame& outLayers, uint64_t& outFrameId) {
+    if (!hd2dEnabled_.load(std::memory_order_relaxed)) return false;
+    std::lock_guard<std::mutex> lock(layerMutex_);
+    if (!latestLayers_.useMultiLayer || latestLayers_.planeCount < 2) return false;
+    outFrameId = latestLayersFrameId_;
+    outLayers = latestLayers_;
+    return true;
+}
+
 template <typename T>
 static bool loadSym(void* handle, const char* name, T& outFn) {
     outFn = reinterpret_cast<T>(dlsym(handle, name));
@@ -202,6 +253,60 @@ bool LibretroCore::loadCore(const std::string& soPath) {
     return true;
 }
 
+void LibretroCore::resetSensorAndLayerStateLocked() {
+    ppuMem_ = {};
+    layerExtractor_.reset();
+    hd2dMultiLayerActive_.store(false, std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lLock(layerMutex_);
+        latestLayers_.useMultiLayer = false;
+        latestLayers_.planeCount = 0;
+        latestDiag_ = {};
+        latestLayersFrameId_ = 0;
+    }
+    rumbleStrong_.store(0, std::memory_order_relaxed);
+    rumbleWeak_.store(0, std::memory_order_relaxed);
+    rumbleDirty_.store(true, std::memory_order_release);
+}
+
+void LibretroCore::extractHd2dLayersLocked() {
+    if (!hd2dEnabled_.load(std::memory_order_relaxed)) {
+        hd2dMultiLayerActive_.store(false, std::memory_order_relaxed);
+        return;
+    }
+    if (!ppuMem_.valid()) return;
+
+    uint32_t w = 0, h = 0;
+    uint64_t fid = 0;
+    {
+        std::lock_guard<std::mutex> fLock(frameMutex_);
+        w = frameW_;
+        h = frameH_;
+        fid = frameCounter_;
+        gtSnapshot_ = rgbaFrame_;
+    }
+    if (w == 240 && h == 160 && !gtSnapshot_.empty()) {
+        layerExtractor_.extract(ppuMem_, gtSnapshot_.data(), w, h, scratchLayers_);
+        const Hd2dDiagnostics diag = layerExtractor_.lastDiagnostics();
+        bool prevActive = false;
+        int prevMode = -1;
+        {
+            std::lock_guard<std::mutex> lLock(layerMutex_);
+            prevActive = latestDiag_.multiLayerActive;
+            prevMode = latestDiag_.bgMode;
+            std::swap(latestLayers_, scratchLayers_);
+            latestDiag_ = diag;
+            latestLayersFrameId_ = fid;
+        }
+        if (diag.multiLayerActive != prevActive || diag.bgMode != prevMode) {
+            ALOGI("HD-2D multi-layer=%d mode=%d bgs=%d oam=%d planes=%d err=%.1f match=%.0f%%",
+                  diag.multiLayerActive ? 1 : 0, diag.bgMode, diag.activeBgCount,
+                  diag.activeOamBuckets, diag.planeCount, diag.avgError, diag.matchRatio * 100.0f);
+        }
+        hd2dMultiLayerActive_.store(diag.multiLayerActive, std::memory_order_relaxed);
+    }
+}
+
 void LibretroCore::unloadCore() {
     if (gameLoaded_.load()) {
         saveSrm();
@@ -214,6 +319,7 @@ void LibretroCore::unloadCore() {
     runAheadBuf_.clear();
     loadedRomBuffer_.clear();
     sramShadow_.clear();
+    resetSensorAndLayerStateLocked();
     suppressVideo_ = false;
     suppressAudio_ = false;
 
@@ -239,6 +345,7 @@ bool LibretroCore::loadGame(const std::string& romPath, const std::string& srmPa
     }
     rewindQueue_.clear();
     sramShadow_.clear();
+    resetSensorAndLayerStateLocked();
 
     variables_["mgba_skip_bios"] = skipBios ? "ON" : "OFF";
     variables_["gpsp_boot_mode"] = skipBios ? "game" : "bios";
@@ -312,6 +419,7 @@ void LibretroCore::unloadGame() {
     }
     rewindQueue_.clear();
     loadedRomBuffer_.clear();
+    resetSensorAndLayerStateLocked();
 }
 
 void LibretroCore::resetGame() {
@@ -384,7 +492,12 @@ bool LibretroCore::runFrame(bool allowRunAhead) {
         }
     }
 
-    return frameCounter_ != before;
+    const bool produced = (frameCounter_ != before);
+    if (produced) {
+        extractHd2dLayersLocked();
+    }
+
+    return produced;
 }
 
 void LibretroCore::setInputMask(uint32_t mask) {
@@ -430,49 +543,107 @@ bool LibretroCore::saveSrm() {
 
 bool LibretroCore::saveStateToFile(const std::string& statePath) {
     std::lock_guard<std::mutex> lock(emuMutex_);
-    if (!gameLoaded_.load() || !fnSerializeSize_ || !fnSerialize_) return false;
+    if (!gameLoaded_.load() || !fnSerializeSize_ || !fnSerialize_) {
+        ALOGE("saveStateToFile failed: gameLoaded=%d fnSerializeSize=%d fnSerialize=%d",
+              gameLoaded_.load() ? 1 : 0, fnSerializeSize_ ? 1 : 0, fnSerialize_ ? 1 : 0);
+        return false;
+    }
 
     size_t sz = fnSerializeSize_();
-    if (sz == 0) return false;
+    if (sz == 0) {
+        ALOGE("saveStateToFile failed: retro_serialize_size returned 0");
+        return false;
+    }
 
     std::vector<uint8_t> raw(sz);
     if (!fnSerialize_(raw.data(), sz)) {
-        ALOGE("retro_serialize failed");
-        return false;
+        // Retry once in case core reported larger state size dynamically (e.g. mGBA extdata growth)
+        size_t sz2 = std::max(fnSerializeSize_(), sz + 4096);
+        raw.resize(sz2);
+        if (!fnSerialize_(raw.data(), sz2)) {
+            ALOGE("saveStateToFile failed: retro_serialize failed (sz=%zu, retry=%zu)", sz, sz2);
+            return false;
+        }
+        sz = sz2;
     }
+
+    auto writeAtomic = [](const std::string& path,
+                          const uint8_t* hdr, size_t hdrLen,
+                          const uint8_t* body, size_t bodyLen) -> bool {
+        const std::string tmpPath = path + ".tmp";
+        {
+            std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
+            if (!ofs) {
+                ALOGE("saveStateToFile failed: cannot open temp file %s", tmpPath.c_str());
+                return false;
+            }
+            if (hdr && hdrLen > 0) {
+                ofs.write(reinterpret_cast<const char*>(hdr), static_cast<std::streamsize>(hdrLen));
+            }
+            if (body && bodyLen > 0) {
+                ofs.write(reinterpret_cast<const char*>(body), static_cast<std::streamsize>(bodyLen));
+            }
+            ofs.flush();
+            if (!ofs.good()) {
+                ALOGE("saveStateToFile failed: write/flush error on %s", tmpPath.c_str());
+                return false;
+            }
+        }
+        if (std::rename(tmpPath.c_str(), path.c_str()) != 0) {
+            ALOGE("saveStateToFile failed: rename(%s -> %s) failed", tmpPath.c_str(), path.c_str());
+            std::remove(tmpPath.c_str());
+            return false;
+        }
+        return true;
+    };
 
     uLongf compBound = compressBound(static_cast<uLong>(sz));
     std::vector<uint8_t> comp(compBound);
     if (compress2(comp.data(), &compBound, raw.data(), static_cast<uLong>(sz), Z_BEST_SPEED) != Z_OK) {
-        // Fallback: save uncompressed
-        std::ofstream ofs(statePath, std::ios::binary | std::ios::trunc);
-        if (!ofs) return false;
-        ofs.write(reinterpret_cast<const char*>(raw.data()), static_cast<std::streamsize>(sz));
-        return ofs.good();
+        bool ok = writeAtomic(statePath, nullptr, 0, raw.data(), sz);
+        if (ok) {
+            ALOGI("Saved uncompressed state (%zu bytes) to %s", sz, statePath.c_str());
+        }
+        return ok;
     }
 
-    std::ofstream ofs(statePath, std::ios::binary | std::ios::trunc);
-    if (!ofs) return false;
-    const char magic[4] = {'G', 'B', 'S', '1'};
+    uint8_t hdr[8] = {'G', 'B', 'S', '1', 0, 0, 0, 0};
     uint32_t rawSize32 = static_cast<uint32_t>(sz);
-    ofs.write(magic, 4);
-    ofs.write(reinterpret_cast<const char*>(&rawSize32), sizeof(rawSize32));
-    ofs.write(reinterpret_cast<const char*>(comp.data()), static_cast<std::streamsize>(compBound));
-    return ofs.good();
+    std::memcpy(hdr + 4, &rawSize32, sizeof(rawSize32));
+    bool ok = writeAtomic(statePath, hdr, sizeof(hdr), comp.data(), static_cast<size_t>(compBound));
+    if (ok) {
+        ALOGI("Saved state (%zu raw -> %lu comp bytes) to %s",
+              sz, static_cast<unsigned long>(compBound), statePath.c_str());
+    }
+    return ok;
 }
 
 bool LibretroCore::loadStateFromFile(const std::string& statePath) {
     std::lock_guard<std::mutex> lock(emuMutex_);
-    if (!gameLoaded_.load() || !fnUnserialize_) return false;
+    if (!gameLoaded_.load() || !fnUnserialize_) {
+        ALOGE("loadStateFromFile failed: gameLoaded=%d fnUnserialize=%d",
+              gameLoaded_.load() ? 1 : 0, fnUnserialize_ ? 1 : 0);
+        return false;
+    }
 
     std::ifstream ifs(statePath, std::ios::binary | std::ios::ate);
-    if (!ifs) return false;
+    if (!ifs) {
+        ALOGE("loadStateFromFile failed: cannot open %s", statePath.c_str());
+        return false;
+    }
     std::streamsize fsz = ifs.tellg();
-    if (fsz <= 0) return false;
+    if (fsz <= 0) {
+        ALOGE("loadStateFromFile failed: empty or unreadable file %s (size=%lld)",
+              statePath.c_str(), static_cast<long long>(fsz));
+        return false;
+    }
     ifs.seekg(0, std::ios::beg);
 
     std::vector<uint8_t> fileData(static_cast<size_t>(fsz));
-    if (!ifs.read(reinterpret_cast<char*>(fileData.data()), fsz)) return false;
+    if (!ifs.read(reinterpret_cast<char*>(fileData.data()), fsz)) {
+        ALOGE("loadStateFromFile failed: read error on %s", statePath.c_str());
+        return false;
+    }
 
     const uint8_t* statePtr = fileData.data();
     size_t stateLen = fileData.size();
@@ -481,11 +652,15 @@ bool LibretroCore::loadStateFromFile(const std::string& statePath) {
     if (fileData.size() >= 8 && std::memcmp(fileData.data(), "GBS1", 4) == 0) {
         uint32_t rawSize32 = 0;
         std::memcpy(&rawSize32, fileData.data() + 4, sizeof(rawSize32));
-        if (rawSize32 == 0 || rawSize32 > 64 * 1024 * 1024) return false;
+        if (rawSize32 == 0 || rawSize32 > 64 * 1024 * 1024) {
+            ALOGE("loadStateFromFile failed: invalid rawSize32=%u in %s", rawSize32, statePath.c_str());
+            return false;
+        }
         raw.resize(rawSize32);
         uLongf destLen = rawSize32;
-        if (uncompress(raw.data(), &destLen, fileData.data() + 8, static_cast<uLong>(fileData.size() - 8)) != Z_OK) {
-            ALOGE("Failed to uncompress save state");
+        int zrc = uncompress(raw.data(), &destLen, fileData.data() + 8, static_cast<uLong>(fileData.size() - 8));
+        if (zrc != Z_OK) {
+            ALOGE("loadStateFromFile failed: uncompress rc=%d in %s", zrc, statePath.c_str());
             return false;
         }
         statePtr = raw.data();
@@ -504,7 +679,13 @@ bool LibretroCore::loadStateFromFile(const std::string& statePath) {
     }
 
     bool ok = fnUnserialize_(statePtr, stateLen);
-    if (ok && !preservedSram.empty() && fnGetMemoryData_ && fnGetMemorySize_) {
+    if (!ok) {
+        ALOGE("loadStateFromFile failed: retro_unserialize returned false (len=%zu, path=%s)",
+              stateLen, statePath.c_str());
+        return false;
+    }
+
+    if (!preservedSram.empty() && fnGetMemoryData_ && fnGetMemorySize_) {
         size_t sramSz = fnGetMemorySize_(RETRO_MEMORY_SAVE_RAM);
         void* sramPtr = fnGetMemoryData_(RETRO_MEMORY_SAVE_RAM);
         if (sramPtr && sramSz == preservedSram.size()) {
@@ -520,7 +701,20 @@ bool LibretroCore::loadStateFromFile(const std::string& statePath) {
             ALOGI("Preserved %zu bytes of SRAM across save state load", sramSz);
         }
     }
-    return ok;
+
+    rewindQueue_.clear();
+    if (fnRun_) {
+        bool prevSuppressAudio = suppressAudio_;
+        bool prevSuppressVideo = suppressVideo_;
+        suppressAudio_ = true;
+        suppressVideo_ = false;
+        fnRun_();
+        suppressAudio_ = prevSuppressAudio;
+        suppressVideo_ = prevSuppressVideo;
+        extractHd2dLayersLocked();
+    }
+    ALOGI("Loaded state (%zu bytes) from %s", stateLen, statePath.c_str());
+    return true;
 }
 
 bool LibretroCore::pushRewindSnapshot() {
@@ -574,6 +768,7 @@ bool LibretroCore::stepRewind() {
     // Step 1 frame to render the rewound state immediately
     if (fnRun_) {
         fnRun_();
+        extractHd2dLayersLocked();
     }
     return true;
 }
@@ -672,6 +867,49 @@ void LibretroCore::logPrintfCallback(enum retro_log_level level, const char* fmt
     }
 }
 
+bool LibretroCore::setSensorStateCallback(unsigned port, enum retro_sensor_action action, unsigned /*rate*/) {
+    if (port != 0 || !g_instance) return false;
+    uint32_t mask = g_instance->sensorEnabledMask_.load(std::memory_order_relaxed);
+    switch (action) {
+        case RETRO_SENSOR_ACCELEROMETER_ENABLE:  mask |= (1u << 0); break;
+        case RETRO_SENSOR_ACCELEROMETER_DISABLE: mask &= ~(1u << 0); break;
+        case RETRO_SENSOR_GYROSCOPE_ENABLE:      mask |= (1u << 1); break;
+        case RETRO_SENSOR_GYROSCOPE_DISABLE:     mask &= ~(1u << 1); break;
+        case RETRO_SENSOR_ILLUMINANCE_ENABLE:    mask |= (1u << 2); break;
+        case RETRO_SENSOR_ILLUMINANCE_DISABLE:   mask &= ~(1u << 2); break;
+        default: return false;
+    }
+    g_instance->sensorEnabledMask_.store(mask, std::memory_order_relaxed);
+    return true;
+}
+
+float LibretroCore::getSensorInputCallback(unsigned port, unsigned id) {
+    if (port != 0 || !g_instance) return 0.0f;
+    switch (id) {
+        case RETRO_SENSOR_ACCELEROMETER_X: return g_instance->accelX_.load(std::memory_order_relaxed);
+        case RETRO_SENSOR_ACCELEROMETER_Y: return g_instance->accelY_.load(std::memory_order_relaxed);
+        case RETRO_SENSOR_ACCELEROMETER_Z: return g_instance->accelZ_.load(std::memory_order_relaxed);
+        case RETRO_SENSOR_GYROSCOPE_X:     return g_instance->gyroX_.load(std::memory_order_relaxed);
+        case RETRO_SENSOR_GYROSCOPE_Y:     return g_instance->gyroY_.load(std::memory_order_relaxed);
+        case RETRO_SENSOR_GYROSCOPE_Z:     return g_instance->gyroZ_.load(std::memory_order_relaxed);
+        case RETRO_SENSOR_ILLUMINANCE:     return g_instance->illuminance_.load(std::memory_order_relaxed);
+        default:                           return 0.0f;
+    }
+}
+
+bool LibretroCore::setRumbleStateCallback(unsigned port, enum retro_rumble_effect effect, uint16_t strength) {
+    if (port != 0 || !g_instance) return false;
+    if (effect == RETRO_RUMBLE_STRONG) {
+        g_instance->rumbleStrong_.store(strength, std::memory_order_relaxed);
+    } else if (effect == RETRO_RUMBLE_WEAK) {
+        g_instance->rumbleWeak_.store(strength, std::memory_order_relaxed);
+    } else {
+        return false;
+    }
+    g_instance->rumbleDirty_.store(true, std::memory_order_release);
+    return true;
+}
+
 bool LibretroCore::handleEnv(unsigned cmd, void* data) {
     switch (cmd) {
         case RETRO_ENVIRONMENT_GET_OVERSCAN: {
@@ -755,6 +993,51 @@ bool LibretroCore::handleEnv(unsigned cmd, void* data) {
             }
             return false;
         }
+        case RETRO_ENVIRONMENT_GET_SENSOR_INTERFACE: {
+            if (data) {
+                auto* iface = static_cast<struct retro_sensor_interface*>(data);
+                iface->set_sensor_state = setSensorStateCallback;
+                iface->get_sensor_input = getSensorInputCallback;
+                return true;
+            }
+            return false;
+        }
+        case RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE: {
+            if (data) {
+                auto* iface = static_cast<struct retro_rumble_interface*>(data);
+                iface->set_rumble_state = setRumbleStateCallback;
+                return true;
+            }
+            return false;
+        }
+        case RETRO_ENVIRONMENT_SET_MEMORY_MAPS: {
+            if (data) {
+                const auto* mmap = static_cast<const struct retro_memory_map*>(data);
+                ppuMem_ = {};
+                if (mmap->descriptors && mmap->num_descriptors > 0) {
+                    for (unsigned i = 0; i < mmap->num_descriptors; ++i) {
+                        const auto& d = mmap->descriptors[i];
+                        if (!d.ptr) continue;
+                        const uint8_t* base = static_cast<const uint8_t*>(d.ptr) + d.offset;
+                        if (d.start == 0x04000000 && !ppuMem_.io) {
+                            ppuMem_.io = base;
+                            ppuMem_.ioLen = d.len;
+                        } else if (d.start == 0x05000000 && !ppuMem_.pram) {
+                            ppuMem_.pram = base;
+                            ppuMem_.pramLen = d.len;
+                        } else if (d.start == 0x06000000 && !ppuMem_.vram) {
+                            ppuMem_.vram = base;
+                            ppuMem_.vramLen = d.len;
+                        } else if (d.start == 0x07000000 && !ppuMem_.oam) {
+                            ppuMem_.oam = base;
+                            ppuMem_.oamLen = d.len;
+                        }
+                    }
+                }
+                ALOGI("Captured GBA PPU memory maps: valid=%d", ppuMem_.valid() ? 1 : 0);
+            }
+            return true;
+        }
         case RETRO_ENVIRONMENT_SET_GEOMETRY:
         case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
         case RETRO_ENVIRONMENT_SET_VARIABLES:
@@ -764,7 +1047,6 @@ bool LibretroCore::handleEnv(unsigned cmd, void* data) {
         case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2:
         case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL:
         case RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS:
-        case RETRO_ENVIRONMENT_SET_MEMORY_MAPS:
         case RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL:
         case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO:
         case RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS:

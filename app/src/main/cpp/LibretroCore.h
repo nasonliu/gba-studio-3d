@@ -2,6 +2,7 @@
 
 #include "libretro.h"
 #include "AudioEngine.h"
+#include "GbaLayerExtractor.h"
 
 #include <atomic>
 #include <cstdint>
@@ -40,6 +41,16 @@ public:
     void setRunAheadFrames(int frames);
     void setRtcOffsetHours(int offsetHours, int baseTzOffsetMinutes);
     void setSolarSensorLevel(int level);
+    void setSensorValues(
+        float ax, float ay, float az,
+        float gx, float gy, float gz,
+        float illuminance
+    );
+    int32_t consumeRumblePacked();
+    void setHd2dEnabled(bool enabled);
+    bool isHd2dMultiLayerActive() const;
+    Hd2dDiagnostics getHd2dDiagnostics() const;
+    bool copyLatestHd2dLayers(Hd2dLayerFrame& outLayers, uint64_t& outFrameId);
 
     // State & Rewind
     bool saveStateToFile(const std::string& statePath);
@@ -81,10 +92,15 @@ private:
     static void inputPollCallback();
     static int16_t inputStateCallback(unsigned port, unsigned device, unsigned index, unsigned id);
     static void logPrintfCallback(enum retro_log_level level, const char* fmt, ...);
+    static bool setSensorStateCallback(unsigned port, enum retro_sensor_action action, unsigned rate);
+    static float getSensorInputCallback(unsigned port, unsigned id);
+    static bool setRumbleStateCallback(unsigned port, enum retro_rumble_effect effect, uint16_t strength);
 
     bool handleEnv(unsigned cmd, void* data);
     void handleVideo(const void* data, unsigned width, unsigned height, size_t pitch);
     void handleAudioBatch(const int16_t* data, size_t frames);
+    void resetSensorAndLayerStateLocked();
+    void extractHd2dLayersLocked();
 
     void* dlHandle_ = nullptr;
     AudioEngine* audioEngine_ = nullptr;
@@ -158,4 +174,31 @@ private:
     bool origTzCaptured_ = false;
     bool origTzSet_ = false;
     std::string origTzValue_;
+
+    // Gyroscope, Accelerometer & Illuminance atomics (updated from Android sensor thread)
+    std::atomic<float> accelX_{0.0f};
+    std::atomic<float> accelY_{0.0f};
+    std::atomic<float> accelZ_{0.0f};
+    std::atomic<float> gyroX_{0.0f};
+    std::atomic<float> gyroY_{0.0f};
+    std::atomic<float> gyroZ_{0.0f};
+    std::atomic<float> illuminance_{0.0f};
+    std::atomic<uint32_t> sensorEnabledMask_{0};
+
+    // Rumble motor state (consumed by Android UI/emu loop)
+    std::atomic<uint16_t> rumbleStrong_{0};
+    std::atomic<uint16_t> rumbleWeak_{0};
+    std::atomic<bool> rumbleDirty_{false};
+
+    // GBA PPU live memory map & HD-2D multi-scroll-layer extraction
+    GbaPpuMemoryView ppuMem_;
+    GbaLayerExtractor layerExtractor_;
+    std::atomic<bool> hd2dEnabled_{true};
+    std::atomic<bool> hd2dMultiLayerActive_{false};
+    std::vector<uint8_t> gtSnapshot_;
+    Hd2dLayerFrame scratchLayers_;
+    mutable std::mutex layerMutex_;
+    Hd2dLayerFrame latestLayers_;
+    Hd2dDiagnostics latestDiag_{};
+    uint64_t latestLayersFrameId_{0};
 };

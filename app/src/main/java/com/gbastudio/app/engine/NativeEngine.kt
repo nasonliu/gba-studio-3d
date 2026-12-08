@@ -66,5 +66,26 @@ object NativeEngine {
     external fun nativeSetRunAheadFrames(frames: Int)
     external fun nativeSetRtcOffsetHours(offsetHours: Int, baseTzOffsetMinutes: Int)
     external fun nativeSetSolarSensorLevel(level: Int)
+    external fun nativeUpdateSensors(
+        ax: Float,
+        ay: Float,
+        az: Float,
+        gx: Float,
+        gy: Float,
+        gz: Float,
+        illuminance: Float
+    )
+    external fun nativeConsumeRumbleState(): Int
+    external fun nativeSetHd2dConfig(
+        enabled: Boolean,
+        parallax: Float,
+        blur: Float,
+        bloom: Float,
+        lighting: Float,
+        dioramaTilt: Float
+    )
+    external fun nativeSetHd2dCamera(yaw: Float, pitch: Float)
+    external fun nativeIsHd2dMultiLayerActive(): Boolean
+    external fun nativeGetHd2dDebugSummary(): String
     external fun nativeRelease()
 }

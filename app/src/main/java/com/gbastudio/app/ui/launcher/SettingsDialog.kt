@@ -76,6 +76,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.gbastudio.app.GbaStudioApp
 import com.gbastudio.app.data.ExternalPackStatus
+import com.gbastudio.app.data.Hd2dPreset
 import com.gbastudio.app.data.LauncherViewMode
 import com.gbastudio.app.data.StorageAccessHelper
 import com.gbastudio.app.data.TouchOverlayMode
@@ -164,6 +165,12 @@ fun SettingsDialog(
     var runAhead by remember { mutableIntStateOf(prefs.runAheadFrames) }
     var rtcOffset by remember { mutableIntStateOf(prefs.rtcOffsetHours) }
     var solarLevel by remember { mutableIntStateOf(prefs.solarSensorLevel) }
+    var hd2dEnabled by remember { mutableStateOf(prefs.hd2dEnabled) }
+    var hd2dPresetId by remember { mutableStateOf(prefs.hd2dPresetId) }
+    var gyroEnabled by remember { mutableStateOf(prefs.gyroEnabled) }
+    var gyroSensitivity by remember { mutableFloatStateOf(prefs.gyroSensitivity) }
+    var gyroInvertZ by remember { mutableStateOf(prefs.gyroInvertZ) }
+    var rumbleEnabled by remember { mutableStateOf(prefs.rumbleEnabled) }
     var uiSfx by remember { mutableStateOf(prefs.uiSfxEnabled) }
     var previewAudio by remember { mutableStateOf(prefs.previewVideoAudioEnabled) }
     var capturingDirectAction by remember { mutableStateOf<HotkeyAction?>(null) }
@@ -411,6 +418,35 @@ fun SettingsDialog(
         // 5: Custom PNG bezel button
         SettingsRowController(
             onConfirm = { customBezelPicker.launch(arrayOf("image/png", "image/webp")) }
+        ),
+        // 6: HD-2D default preset
+        SettingsRowController(
+            onStep = { d ->
+                val list = listOf(Hd2dPreset.OFF, Hd2dPreset.STANDARD, Hd2dPreset.DIORAMA, Hd2dPreset.CINEMA)
+                val cur = if (!hd2dEnabled) Hd2dPreset.OFF else Hd2dPreset.fromId(hd2dPresetId)
+                val idx = list.indexOf(cur).coerceAtLeast(0)
+                val next = list[(idx + d + list.size) % list.size]
+                prefs.applyHd2dPreset(next)
+                hd2dEnabled = next.enabled
+                hd2dPresetId = next.id
+            },
+            onConfirm = {
+                val list = listOf(Hd2dPreset.OFF, Hd2dPreset.STANDARD, Hd2dPreset.DIORAMA, Hd2dPreset.CINEMA)
+                val cur = if (!hd2dEnabled) Hd2dPreset.OFF else Hd2dPreset.fromId(hd2dPresetId)
+                val idx = list.indexOf(cur).coerceAtLeast(0)
+                val next = list[(idx + 1) % list.size]
+                prefs.applyHd2dPreset(next)
+                hd2dEnabled = next.enabled
+                hd2dPresetId = next.id
+            }
+        ),
+        // 7: Reset HD-2D defaults
+        SettingsRowController(
+            onConfirm = {
+                prefs.applyHd2dPreset(Hd2dPreset.STANDARD)
+                hd2dEnabled = Hd2dPreset.STANDARD.enabled
+                hd2dPresetId = Hd2dPreset.STANDARD.id
+            }
         )
     )
 
@@ -497,6 +533,32 @@ fun SettingsDialog(
             onStep = { d ->
                 solarLevel = (solarLevel + d).coerceIn(0, 10)
                 prefs.solarSensorLevel = solarLevel
+            }
+        ),
+        // 10: gyroEnabled
+        SettingsRowController(
+            onStep = { gyroEnabled = !gyroEnabled; prefs.gyroEnabled = gyroEnabled },
+            onConfirm = { gyroEnabled = !gyroEnabled; prefs.gyroEnabled = gyroEnabled }
+        ),
+        // 11: rumbleEnabled
+        SettingsRowController(
+            onStep = { rumbleEnabled = !rumbleEnabled; prefs.rumbleEnabled = rumbleEnabled },
+            onConfirm = { rumbleEnabled = !rumbleEnabled; prefs.rumbleEnabled = rumbleEnabled }
+        ),
+        // 12: gyroInvertZ
+        SettingsRowController(
+            onStep = { gyroInvertZ = !gyroInvertZ; prefs.gyroInvertZ = gyroInvertZ },
+            onConfirm = { gyroInvertZ = !gyroInvertZ; prefs.gyroInvertZ = gyroInvertZ }
+        ),
+        // 13: gyroSensitivity
+        SettingsRowController(
+            onStep = { d ->
+                gyroSensitivity = (gyroSensitivity + d * 0.10f).coerceIn(0.4f, 2.5f)
+                prefs.gyroSensitivity = gyroSensitivity
+            },
+            onSecondary = {
+                gyroSensitivity = 1.0f
+                prefs.gyroSensitivity = 1.0f
             }
         )
     )
@@ -1278,6 +1340,59 @@ fun SettingsDialog(
                                         }
                                     }
                                 }
+
+                                // 6: HD-2D Preset selector
+                                item {
+                                    FocusableSettingCard(
+                                        focused = focusedRowIndex == 6,
+                                        accent = MuseumTheme.AccentCyan,
+                                        onFocusTap = { focusedRowIndex = 6 }
+                                    ) {
+                                        CardHeader(Icons.Default.Bolt, "HD-2D 多卷轴透视 / 景深模糊 / 体积光影预设（←→ 切换）", MuseumTheme.AccentCyan)
+                                        val presets = listOf(Hd2dPreset.OFF, Hd2dPreset.STANDARD, Hd2dPreset.DIORAMA, Hd2dPreset.CINEMA)
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            items(presets) { p ->
+                                                val sel = if (!hd2dEnabled) p == Hd2dPreset.OFF else hd2dPresetId == p.id
+                                                SelectChip(p.label, sel) {
+                                                    focusedRowIndex = 6
+                                                    prefs.applyHd2dPreset(p)
+                                                    hd2dEnabled = p.enabled
+                                                    hd2dPresetId = p.id
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            "自动拆解 2D 游戏 PPU 卷轴/精灵为 4 层景深与真实外扩图块，游戏中按 RC 进入「HD-2D 与体感」可微调每一项",
+                                            color = palette.textMuted,
+                                            fontSize = 10.sp
+                                        )
+                                    }
+                                }
+
+                                // 7: Reset HD-2D Defaults
+                                item {
+                                    FocusableSettingCard(
+                                        focused = focusedRowIndex == 7,
+                                        accent = palette.primary,
+                                        onFocusTap = { focusedRowIndex = 7 }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("重置 HD-2D 视差、散景模糊与光效为标准推荐值", color = palette.textPrimary, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                            OutlinedButton(onClick = {
+                                                focusedRowIndex = 7
+                                                prefs.applyHd2dPreset(Hd2dPreset.STANDARD)
+                                                hd2dEnabled = Hd2dPreset.STANDARD.enabled
+                                                hd2dPresetId = Hd2dPreset.STANDARD.id
+                                            }) {
+                                                Text("重置标准 (A)", fontSize = 11.sp, color = palette.primary)
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             SettingsSection.CORE -> {
@@ -1397,6 +1512,49 @@ fun SettingsDialog(
                                             },
                                             valueRange = 0f..10f,
                                             steps = 9
+                                        )
+                                    }
+                                }
+
+                                // 10: Gyro Enable
+                                item {
+                                    FocusableSettingCard(focused = focusedRowIndex == 10, onFocusTap = { focusedRowIndex = 10 }) {
+                                        ToggleRow("启用陀螺仪与重力体感（转转瓦力欧 / 万有引力耀西）", gyroEnabled) {
+                                            focusedRowIndex = 10; gyroEnabled = it; prefs.gyroEnabled = it
+                                        }
+                                    }
+                                }
+
+                                // 11: Rumble Enable
+                                item {
+                                    FocusableSettingCard(focused = focusedRowIndex == 11, onFocusTap = { focusedRowIndex = 11 }) {
+                                        ToggleRow("启用卡带震动马达反馈（转转瓦力欧 / 钻头小子）", rumbleEnabled) {
+                                            focusedRowIndex = 11; rumbleEnabled = it; prefs.rumbleEnabled = it
+                                        }
+                                    }
+                                }
+
+                                // 12: Invert Gyro Z
+                                item {
+                                    FocusableSettingCard(focused = focusedRowIndex == 12, onFocusTap = { focusedRowIndex = 12 }) {
+                                        ToggleRow("反转转转瓦力欧陀螺仪旋转方向", gyroInvertZ) {
+                                            focusedRowIndex = 12; gyroInvertZ = it; prefs.gyroInvertZ = it
+                                        }
+                                    }
+                                }
+
+                                // 13: Gyro Sensitivity
+                                item {
+                                    FocusableSettingCard(focused = focusedRowIndex == 13, onFocusTap = { focusedRowIndex = 13 }) {
+                                        Text("陀螺仪旋转灵敏度（←→ ±10% · X 重置 100%）: ${(gyroSensitivity * 100).toInt()}%", color = palette.textSecondary, fontSize = 11.sp)
+                                        Slider(
+                                            value = gyroSensitivity,
+                                            onValueChange = {
+                                                focusedRowIndex = 13
+                                                gyroSensitivity = it.coerceIn(0.4f, 2.5f)
+                                                prefs.gyroSensitivity = gyroSensitivity
+                                            },
+                                            valueRange = 0.4f..2.5f
                                         )
                                     }
                                 }

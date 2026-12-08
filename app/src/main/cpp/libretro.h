@@ -203,6 +203,48 @@ struct retro_rumble_interface {
     retro_set_rumble_state_t set_rumble_state;
 };
 
+enum retro_sensor_action {
+    RETRO_SENSOR_ACCELEROMETER_ENABLE = 0,
+    RETRO_SENSOR_ACCELEROMETER_DISABLE,
+    RETRO_SENSOR_GYROSCOPE_ENABLE,
+    RETRO_SENSOR_GYROSCOPE_DISABLE,
+    RETRO_SENSOR_ILLUMINANCE_ENABLE,
+    RETRO_SENSOR_ILLUMINANCE_DISABLE,
+    RETRO_SENSOR_DUMMY = INT_MAX
+};
+
+#define RETRO_SENSOR_ACCELEROMETER_X 0
+#define RETRO_SENSOR_ACCELEROMETER_Y 1
+#define RETRO_SENSOR_ACCELEROMETER_Z 2
+#define RETRO_SENSOR_GYROSCOPE_X     3
+#define RETRO_SENSOR_GYROSCOPE_Y     4
+#define RETRO_SENSOR_GYROSCOPE_Z     5
+#define RETRO_SENSOR_ILLUMINANCE     6
+
+typedef bool (*retro_set_sensor_state_t)(unsigned port, enum retro_sensor_action action, unsigned rate);
+typedef float (*retro_sensor_get_input_t)(unsigned port, unsigned id);
+
+struct retro_sensor_interface {
+    retro_set_sensor_state_t set_sensor_state;
+    retro_sensor_get_input_t get_sensor_input;
+};
+
+struct retro_memory_descriptor {
+    uint64_t    flags;
+    void       *ptr;
+    size_t      offset;
+    size_t      start;
+    size_t      select;
+    size_t      disconnect;
+    size_t      len;
+    const char *addrspace;
+};
+
+struct retro_memory_map {
+    const struct retro_memory_descriptor *descriptors;
+    unsigned num_descriptors;
+};
+
 typedef bool (*retro_environment_t)(unsigned cmd, void *data);
 typedef void (*retro_video_refresh_t)(const void *data, unsigned width, unsigned height, size_t pitch);
 typedef void (*retro_audio_sample_t)(int16_t left, int16_t right);

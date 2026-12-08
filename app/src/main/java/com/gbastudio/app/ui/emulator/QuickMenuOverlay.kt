@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gbastudio.app.GbaStudioApp
 import com.gbastudio.app.cheats.CheatToggleItem
+import com.gbastudio.app.data.Hd2dPreset
 import com.gbastudio.app.data.UserRomEntry
 import com.gbastudio.app.engine.ColorCorrectionMode
 import com.gbastudio.app.engine.GbaCoreType
@@ -68,6 +69,7 @@ import com.gbastudio.app.engine.ShaderPreviewGenerator
 import com.gbastudio.app.engine.ViewportRect
 import com.gbastudio.app.input.GamepadMapper
 import com.gbastudio.app.input.HotkeyAction
+import com.gbastudio.app.input.MotionCartridgeType
 import com.gbastudio.app.ui.launcher.SelectChip
 
 @Composable
@@ -86,6 +88,23 @@ fun QuickMenuOverlay(
     runAheadFrames: Int,
     rtcOffsetHours: Int,
     solarSensorLevel: Int,
+    hd2dEnabled: Boolean,
+    hd2dPresetId: String,
+    hd2dParallax: Float,
+    hd2dBlur: Float,
+    hd2dBloom: Float,
+    hd2dLighting: Float,
+    hd2dDioramaTilt: Float,
+    hd2dMultiLayerActive: Boolean,
+    hd2dDebugSummary: String,
+    liveCameraTilt: Pair<Float, Float>,
+    motionCartType: MotionCartridgeType,
+    hasGyroscope: Boolean,
+    hasAccelerometer: Boolean,
+    gyroEnabled: Boolean,
+    gyroSensitivity: Float,
+    gyroInvertZ: Boolean,
+    rumbleEnabled: Boolean,
     isKonkrPocketAdvance: Boolean,
     activeSection: Int,
     menuCursor: Int,
@@ -98,6 +117,10 @@ fun QuickMenuOverlay(
     onShaderChanged: (Int, Int, Float) -> Unit,
     onBezelChanged: (Int) -> Unit,
     onScalingModeChanged: (ScalingMode) -> Unit,
+    onHd2dPresetSelected: (Hd2dPreset) -> Unit,
+    onHd2dSlidersChanged: (Float, Float, Float, Float, Float) -> Unit,
+    onGyroConfigChanged: (Boolean, Float, Boolean, Boolean) -> Unit,
+    onRecenterGyro: () -> Unit,
     onAutoApplyCheatsChanged: (Boolean) -> Unit,
     onKeepSramChanged: (Boolean) -> Unit,
     onRunAheadChanged: (Int) -> Unit,
@@ -171,7 +194,7 @@ fun QuickMenuOverlay(
             }
 
             // Section pills (L1/R1)
-            val tabs = listOf("存读档", "滤镜 Shader", "点对点与遮罩", "金手指(${deck.enabledCount})", "核心与增强")
+            val tabs = listOf("存读档", "滤镜 Shader", "HD-2D 与体感", "点对点与遮罩", "金手指(${deck.enabledCount})", "核心与增强")
             val tabScroll = rememberLazyListState()
             LaunchedEffect(activeSection) { tabScroll.animateScrollToItem(activeSection) }
             LazyRow(state = tabScroll, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -195,7 +218,7 @@ fun QuickMenuOverlay(
                                     onClick = { onLoadSlot(currentSlot) },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                     modifier = Modifier.weight(1f).height(if (isCompact) 30.dp else 36.dp)
-                                ) { Text("读[槽${currentSlot + 1}](X)", fontSize = 11.sp, color = Color.White) }
+                                ) { Text("读[槽${currentSlot + 1}](X/Y)", fontSize = 11.sp, color = Color.White) }
                                 OutlinedButton(
                                     onClick = onResetGame,
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
@@ -236,27 +259,29 @@ fun QuickMenuOverlay(
                                         }
                                         Text(slot.label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                         Text(slot.formattedTime, color = Color(0xFF94A3B8), fontSize = 9.sp, maxLines = 1)
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 3.dp)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
                                             if (slot.slot >= 0) {
                                                 Text(
                                                     "存",
                                                     color = Color(0xFFA7F3D0),
-                                                    fontSize = 10.sp,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
                                                     modifier = Modifier
                                                         .background(Color(0x3310B981), RoundedCornerShape(4.dp))
                                                         .clickable { onSaveSlot(slot.slot) }
-                                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                                        .padding(horizontal = 12.dp, vertical = 5.dp)
                                                 )
                                             }
                                             if (slot.exists) {
                                                 Text(
                                                     "读",
                                                     color = Color(0xFF7DD3FC),
-                                                    fontSize = 10.sp,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
                                                     modifier = Modifier
                                                         .background(Color(0x3338BDF8), RoundedCornerShape(4.dp))
                                                         .clickable { onLoadSlot(slot.slot) }
-                                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                                        .padding(horizontal = 12.dp, vertical = 5.dp)
                                                 )
                                             }
                                         }
@@ -328,6 +353,151 @@ fun QuickMenuOverlay(
                     }
 
                     2 -> {
+                        val hdListState = rememberLazyListState()
+                        LaunchedEffect(menuCursor) {
+                            hdListState.animateScrollToItem(menuCursor.coerceIn(0, 9))
+                        }
+                        val presetOptions = remember {
+                            listOf(Hd2dPreset.OFF, Hd2dPreset.STANDARD, Hd2dPreset.DIORAMA, Hd2dPreset.CINEMA)
+                        }
+                        val hdStatusText = when {
+                            !hd2dEnabled -> "HD-2D 引擎：已关闭（原生像素滤镜直出）"
+                            hd2dDebugSummary.isNotBlank() -> "HD-2D 状态：$hd2dDebugSummary"
+                            hd2dMultiLayerActive -> "HD-2D 状态：真多卷轴 4 层 VRAM 透视运行中"
+                            else -> "HD-2D 状态：单层沙盘景深运行中（等待 PPU 2D 图层或切换 mGBA 核心）"
+                        }
+                        val sensorText = buildString {
+                            append(
+                                when {
+                                    hasGyroscope -> "陀螺仪在线"
+                                    hasAccelerometer -> "加速度计在线 (虚拟陀螺仪已启用)"
+                                    else -> "无体感硬件"
+                                }
+                            )
+                            append(" · 视角(${(liveCameraTilt.first * 100).toInt()}%, ${(liveCameraTilt.second * 100).toInt()}%)")
+                            if (motionCartType != MotionCartridgeType.NONE) {
+                                append(" · ${motionCartType.label}")
+                            }
+                        }
+
+                        LazyColumn(state = hdListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            // 0: HD-2D Preset + Status Banner + Recenter
+                            item {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (menuCursor == 0) Color(0x447C4DFF) else Color(0xFF151C2C))
+                                        .border(if (menuCursor == 0) 2.dp else 1.dp, if (menuCursor == 0) Color(0xFFFBBF24) else Color(0x4438BDF8), RoundedCornerShape(8.dp))
+                                        .padding(8.dp)
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(hdStatusText, color = Color(0xFFE0F2FE), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                Text(sensorText, color = Color(0xFFA7F3D0), fontSize = 10.sp)
+                                            }
+                                            OutlinedButton(
+                                                onClick = onRecenterGyro,
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                modifier = Modifier.height(28.dp)
+                                            ) { Text("居中校准", fontSize = 10.sp, color = Color(0xFFFBBF24)) }
+                                        }
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            items(presetOptions) { p ->
+                                                val sel = if (!hd2dEnabled) p == Hd2dPreset.OFF else hd2dPresetId == p.id
+                                                SelectChip(p.label, sel) { onHd2dPresetSelected(p) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            // 1: Parallax depth
+                            item {
+                                QuickHd2dSliderCard(
+                                    focused = menuCursor == 1,
+                                    label = "卷轴视差透视深度 (多图层立体间距): ${(hd2dParallax * 100).toInt()}%",
+                                    value = hd2dParallax,
+                                    range = 0f..1f
+                                ) { onHd2dSlidersChanged(it, hd2dBlur, hd2dBloom, hd2dLighting, hd2dDioramaTilt) }
+                            }
+                            // 2: Bokeh DoF Blur
+                            item {
+                                QuickHd2dSliderCard(
+                                    focused = menuCursor == 2,
+                                    label = "景深虚化 / 移轴散景模糊 (HUD 锐利保护): ${(hd2dBlur * 100).toInt()}%",
+                                    value = hd2dBlur,
+                                    range = 0f..1f
+                                ) { onHd2dSlidersChanged(hd2dParallax, it, hd2dBloom, hd2dLighting, hd2dDioramaTilt) }
+                            }
+                            // 3: HDR Bloom
+                            item {
+                                QuickHd2dSliderCard(
+                                    focused = menuCursor == 3,
+                                    label = "高动态光晕 Bloom (技能/水面/天空发光): ${(hd2dBloom * 100).toInt()}%",
+                                    value = hd2dBloom,
+                                    range = 0f..1f
+                                ) { onHd2dSlidersChanged(hd2dParallax, hd2dBlur, it, hd2dLighting, hd2dDioramaTilt) }
+                            }
+                            // 4: Volumetric Sunlight & Atmosphere
+                            item {
+                                QuickHd2dSliderCard(
+                                    focused = menuCursor == 4,
+                                    label = "体积阳光束 / 空气雾气与暗角光影: ${(hd2dLighting * 100).toInt()}%",
+                                    value = hd2dLighting,
+                                    range = 0f..1f
+                                ) { onHd2dSlidersChanged(hd2dParallax, hd2dBlur, hd2dBloom, it, hd2dDioramaTilt) }
+                            }
+                            // 5: Diorama tilt
+                            item {
+                                QuickHd2dSliderCard(
+                                    focused = menuCursor == 5,
+                                    label = "沙盘俯仰微倾角度: ${(hd2dDioramaTilt * 100).toInt()}%",
+                                    value = hd2dDioramaTilt,
+                                    range = 0f..1f
+                                ) { onHd2dSlidersChanged(hd2dParallax, hd2dBlur, hd2dBloom, hd2dLighting, it) }
+                            }
+                            // 6: Gyroscope enable
+                            item {
+                                QuickHd2dToggleCard(
+                                    focused = menuCursor == 6,
+                                    label = "启用卡带体感与陀螺仪输入（转转瓦力欧 / 万有引力耀西）",
+                                    checked = gyroEnabled
+                                ) { onGyroConfigChanged(it, gyroSensitivity, gyroInvertZ, rumbleEnabled) }
+                            }
+                            // 7: Gyroscope sensitivity
+                            item {
+                                QuickHd2dSliderCard(
+                                    focused = menuCursor == 7,
+                                    label = "陀螺仪旋转灵敏度（转转瓦力欧）: ${(gyroSensitivity * 100).toInt()}%",
+                                    value = gyroSensitivity,
+                                    range = 0.4f..2.5f
+                                ) { onGyroConfigChanged(gyroEnabled, it, gyroInvertZ, rumbleEnabled) }
+                            }
+                            // 8: Invert gyro Z axis
+                            item {
+                                QuickHd2dToggleCard(
+                                    focused = menuCursor == 8,
+                                    label = "反转卡带陀螺仪左右旋转方向",
+                                    checked = gyroInvertZ
+                                ) { onGyroConfigChanged(gyroEnabled, gyroSensitivity, it, rumbleEnabled) }
+                            }
+                            // 9: Cartridge rumble motor
+                            item {
+                                QuickHd2dToggleCard(
+                                    focused = menuCursor == 9,
+                                    label = "启用硬件震动马达反馈（转转瓦力欧 / 钻头小子）",
+                                    checked = rumbleEnabled
+                                ) { onGyroConfigChanged(gyroEnabled, gyroSensitivity, gyroInvertZ, it) }
+                            }
+                        }
+                    }
+
+                    3 -> {
                         val listState = rememberLazyListState()
                         LaunchedEffect(menuCursor) {
                             listState.animateScrollToItem(menuCursor.coerceIn(0, ShaderCatalog.bezels.lastIndex))
@@ -391,7 +561,7 @@ fun QuickMenuOverlay(
                         }
                     }
 
-                    3 -> {
+                    4 -> {
                         val cheatListState = rememberLazyListState()
                         LaunchedEffect(menuCursor) {
                             if (flatCheats.isNotEmpty()) {
@@ -454,7 +624,7 @@ fun QuickMenuOverlay(
                         }
                     }
 
-                    4 -> {
+                    5 -> {
                         LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             item {
                                 Text("Run-Ahead 低延迟与卡带增强", color = Color(0xFFFBBF24), fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -564,7 +734,7 @@ fun QuickMenuOverlay(
 
             // Bottom controller hint in Quick Menu
             Text(
-                "L1/R1 切页 · ↑↓ 选行(滤镜实时预览) · ←→ 切槽/4×与3× · A 确认 · B/RC 关闭",
+                "L1/R1 切页 · ↑↓ 选行(滤镜实时预览) · ←→ 切槽/调参数 · A 确认/校准 · B/RC 关闭",
                 color = Color(0xFF94A3B8),
                 fontSize = 9.sp,
                 maxLines = 1,
@@ -599,5 +769,49 @@ private fun QuickCheatRow(
             Text(item.desc, color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("${item.cheatType} · ${item.code}", color = Color(0xFF94A3B8), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+    }
+}
+
+@Composable
+private fun QuickHd2dSliderCard(
+    focused: Boolean,
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (focused) Color(0x337C4DFF) else Color(0xFF151C2C))
+            .border(if (focused) 2.dp else 1.dp, if (focused) Color(0xFFFBBF24) else Color(0x22FFFFFF), RoundedCornerShape(8.dp))
+            .padding(horizontal = 9.dp, vertical = 6.dp)
+    ) {
+        Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Slider(value = value.coerceIn(range.start, range.endInclusive), onValueChange = onValueChange, valueRange = range)
+    }
+}
+
+@Composable
+private fun QuickHd2dToggleCard(
+    focused: Boolean,
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (focused) Color(0x337C4DFF) else Color(0xFF151C2C))
+            .border(if (focused) 2.dp else 1.dp, if (focused) Color(0xFFFBBF24) else Color(0x22FFFFFF), RoundedCornerShape(8.dp))
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 9.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
